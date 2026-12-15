@@ -70,7 +70,7 @@ public abstract class AbstractTransformMojo extends AbstractMojo {
                     byte[] result;
                     try {
                         result = cf.transformClass(cm, (zb, ce) -> {
-                            if (Generator.processElement(zb, cm, ce)) {
+                            if (Generator.processElement(zb, cm, ce, getLog()::warn)) {
                                 resHolder.res = true;
                             }
                         });

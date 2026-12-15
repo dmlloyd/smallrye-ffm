@@ -129,6 +129,8 @@ a `NULL`-terminated array such as `argv`; a `null` array is passed as `NULL`.
 For `@Out` only, the native array is zero-filled for the function to fill in.
 Unless the parameter is annotated with `@In` but not `@Out`, each element is read back after the call as a `String`,
 or `null` for a `NULL` pointer.
+A `String[]` parameter without `@In` or `@Out` is both, and the plugin warns about it:
+if the function frees or replaces the strings, reading them back can crash the JVM or corrupt memory.
 
 The plugin fails the build for a parameter or return type which it cannot map, such as `Object` or `List`.
 

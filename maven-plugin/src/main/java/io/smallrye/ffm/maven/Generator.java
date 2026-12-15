@@ -23,6 +23,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
+import java.util.function.Consumer;
 
 import io.smallrye.classfile.AccessFlags;
 import io.smallrye.classfile.Annotation;
@@ -35,6 +36,7 @@ import io.smallrye.classfile.ClassModel;
 import io.smallrye.classfile.CodeBuilder;
 import io.smallrye.classfile.CodeElement;
 import io.smallrye.classfile.CodeModel;
+import io.smallrye.classfile.Label;
 import io.smallrye.classfile.MethodElement;
 import io.smallrye.classfile.MethodModel;
 import io.smallrye.classfile.Opcode;
@@ -62,11 +64,13 @@ public final class Generator {
      * @param zb the class builder (must not be {@code null})
      * @param cm the class model (must not be {@code null})
      * @param ce the class element (must not be {@code null})
+     * @param warnings the receiver of warning messages (must not be {@code null})
      * @return {@code true} if the class was transformed, or {@code false} if it was not
      */
-    public static boolean processElement(final ClassBuilder zb, final ClassModel cm, final ClassElement ce) {
+    public static boolean processElement(final ClassBuilder zb, final ClassModel cm, final ClassElement ce,
+            final Consumer<String> warnings) {
         if (ce instanceof MethodModel mm
-                && (processMethodForConstants(mm, zb) || processNativeMethod(mm, cm, zb))) {
+                && (processMethodForConstants(mm, zb) || processNativeMethod(mm, cm, zb, warnings))) {
             return true;
         } else {
             zb.with(ce);
@@ -138,7 +142,8 @@ public final class Generator {
 
     private static final List<String> defaultLibs = List.of("<<LOADER>>", "<<SYSTEM>>");
 
-    private static boolean processNativeMethod(MethodModel mm, final ClassModel cm, ClassBuilder zb) {
+    private static boolean processNativeMethod(MethodModel mm, final ClassModel cm, ClassBuilder zb,
+            final Consumer<String> warnings) {
         // library search order
         List<String> libs = defaultLibs;
         // gather the class-level annotations
@@ -390,7 +395,8 @@ public final class Generator {
                             "Invalid type for capture parameter (must be interface java.lang.foreign.MemorySegment");
                 }
             }
-            if (!in && !out) {
+            boolean inOutDefault = !in && !out;
+            if (inOutDefault) {
                 in = out = true;
             }
             if (variadic == i) {
@@ -425,6 +431,12 @@ public final class Generator {
                     steps.add(new SegmentArrayArgumentCopyStep(compilers, slot, in, out));
                 }
                 case "[Ljava/lang/String;" -> {
+                    if (inOutDefault) {
+                        warnings.accept(parameterName(cm, mm, i) + " has neither @In nor @Out, so its elements are"
+                                + " passed in and read back after the call. If the function frees or replaces the"
+                                + " strings, reading them back can crash the JVM or corrupt memory. Add @In, @Out"
+                                + " or both to say how the function uses the array.");
+                    }
                     if (compilers.allocatorStep == null) {
                         compilers.allocatorStep = new OnDemandArenaStep();
                     }
@@ -569,6 +581,8 @@ public final class Generator {
      * Primitive types are converted by the downcall bootstrap.
      * Arrays and JDK types other than those handled explicitly cannot be mapped,
      * while other reference types may implement {@code NativeIntValued}, which is checked at link time.
+     *
+     * @param type the parameter or return type (must not be {@code null})
      */
     private static boolean isSupportedSimpleType(ClassDesc type) {
         if (type.isPrimitive()) {
@@ -581,6 +595,11 @@ public final class Generator {
         return !(desc.startsWith("Ljava/") || desc.startsWith("Ljavax/") || desc.startsWith("Ljdk/"));
     }
 
+    /**
+     * {@return {@code true} if the type can be returned by a native method}
+     *
+     * @param type the return type (must not be {@code null})
+     */
     private static boolean isSupportedReturnType(ClassDesc type) {
         return switch (type.descriptorString()) {
             case "Ljava/lang/foreign/MemorySegment;", "Ljava/lang/String;" -> true;
@@ -588,19 +607,50 @@ public final class Generator {
         };
     }
 
+    /**
+     * {@return the exception which rejects a parameter}
+     *
+     * @param cm the class model (must not be {@code null})
+     * @param mm the native method (must not be {@code null})
+     * @param index the parameter index
+     * @param reason the reason why the parameter is rejected (must not be {@code null})
+     */
     private static IllegalArgumentException unsupportedParameter(ClassModel cm, MethodModel mm, int index, String reason) {
+        return new IllegalArgumentException(parameterName(cm, mm, index) + " of type "
+                + typeName(mm.methodTypeSymbol().parameterType(index)) + " is not supported: " + reason);
+    }
+
+    /**
+     * {@return the description of a parameter for messages, like {@code Native method org.example.Natives.f: parameter 0 (v)}}
+     * The name is only present if the class was compiled with {@code -parameters}.
+     *
+     * @param cm the class model (must not be {@code null})
+     * @param mm the native method (must not be {@code null})
+     * @param index the parameter index
+     */
+    private static String parameterName(ClassModel cm, MethodModel mm, int index) {
         String name = mm.findAttribute(Attributes.methodParameters())
                 .flatMap(mpa -> index < mpa.parameters().size() ? mpa.parameters().get(index).name() : Optional.empty())
                 .map(n -> " (" + n.stringValue() + ")")
                 .orElse("");
-        return new IllegalArgumentException("Native method " + methodName(cm, mm) + ": parameter " + index + name
-                + " of type " + typeName(mm.methodTypeSymbol().parameterType(index)) + " is not supported: " + reason);
+        return "Native method " + methodName(cm, mm) + ": parameter " + index + name;
     }
 
+    /**
+     * {@return the fully qualified name of a method, like {@code org.example.Natives.f}}
+     *
+     * @param cm the class model (must not be {@code null})
+     * @param mm the method (must not be {@code null})
+     */
     private static String methodName(ClassModel cm, MethodModel mm) {
         return cm.thisClass().asInternalName().replace('/', '.') + "." + mm.methodName().stringValue();
     }
 
+    /**
+     * {@return the Java source name of a type, like {@code java.lang.String[]}}
+     *
+     * @param type the type (must not be {@code null})
+     */
     private static String typeName(ClassDesc type) {
         if (type.isArray()) {
             return typeName(type.componentType()) + "[]";
@@ -624,9 +674,7 @@ public final class Generator {
             case "J" -> "s64";
             case "S" -> "s16";
             case "Z" -> "stdc_bool";
-            case "Ljava/lang/foreign/MemorySegment;", "[B", "[C", "[D", "[F", "[I", "[J", "[S", "Ljava/lang/String;",
-                    "[Ljava/lang/String;" ->
-                "ptr";
+            case "Ljava/lang/foreign/MemorySegment;", "[B", "[C", "[D", "[F", "[I", "[J", "[S", "Ljava/lang/String;" -> "ptr";
             default -> "s32";
         };
     }
@@ -1593,21 +1641,30 @@ public final class Generator {
 
         void call(final CodeBuilder b0, final List<Step> steps, final int index) {
             b0.block(b1 -> {
-                compilers.allocatorStep.loadAllocator(b1);
                 if (in) {
                     // Bootstraps.copyStringArrayToNative(allocator, array, charset)
+                    compilers.allocatorStep.loadAllocator(b1);
                     b1.aload(arraySlot);
                     loadCharset(b1);
                     b1.invokestatic(CD_Bootstraps, "copyStringArrayToNative",
                             MethodTypeDesc.of(CD_MemorySegment, CD_SegmentAllocator, CD_String.arrayType(), CD_Charset));
                 } else {
-                    // out-only: allocator.allocate(ADDRESS, array.length) (zero-filled, so unset elements are NULL)
-                    b1.getstatic(CD_ValueLayout, "ADDRESS", CD_AddressLayout);
                     b1.aload(arraySlot);
-                    b1.arraylength();
-                    b1.i2l();
-                    b1.invokeinterface(CD_SegmentAllocator, "allocate",
-                            MethodTypeDesc.of(CD_MemorySegment, CD_MemoryLayout, CD_long));
+                    b1.ifThenElse(Opcode.IFNONNULL, b2 -> {
+                        // allocator.allocate(ADDRESS, array.length).fill(0), so that unset elements are NULL
+                        compilers.allocatorStep.loadAllocator(b2);
+                        b2.getstatic(CD_ValueLayout, "ADDRESS", CD_AddressLayout);
+                        b2.aload(arraySlot);
+                        b2.arraylength();
+                        b2.i2l();
+                        b2.invokeinterface(CD_SegmentAllocator, "allocate",
+                                MethodTypeDesc.of(CD_MemorySegment, CD_MemoryLayout, CD_long));
+                        b2.iconst_0();
+                        b2.invokeinterface(CD_MemorySegment, "fill", MethodTypeDesc.of(CD_MemorySegment, CD_byte));
+                    }, b2 -> {
+                        // a null array is passed as NULL
+                        b2.getstatic(CD_MemorySegment, "NULL", CD_MemorySegment);
+                    });
                 }
                 int segmentSlot = b1.allocateLocal(TypeKind.REFERENCE);
                 b1.localVariable(segmentSlot, "segment" + arraySlot, CD_MemorySegment, b1.newBoundLabel(), b1.endLabel());
@@ -1616,14 +1673,56 @@ public final class Generator {
                 // make the call
                 super.call(b1, steps, index);
                 if (out) {
-                    // Bootstraps.copyStringArrayFromNative(segment, array, charset)
-                    b1.aload(segmentSlot);
                     b1.aload(arraySlot);
-                    loadCharset(b1);
-                    b1.invokestatic(CD_Bootstraps, "copyStringArrayFromNative",
-                            MethodTypeDesc.of(CD_void, CD_MemorySegment, CD_String.arrayType(), CD_Charset));
+                    b1.ifThen(Opcode.IFNONNULL, b2 -> readBack(b2, segmentSlot));
                 }
             });
+        }
+
+        /**
+         * Emit the loop which reads each element back from the native array.
+         * The {@code reinterpret} call is in the generated code, so that it is a restricted call of the caller's module.
+         *
+         * @param b0 the code builder (must not be {@code null})
+         * @param segmentSlot the slot of the native array segment
+         */
+        private void readBack(final CodeBuilder b0, final int segmentSlot) {
+            int idx = b0.allocateLocal(TypeKind.INT);
+            b0.iconst_0();
+            b0.istore(idx);
+            Label loop = b0.newBoundLabel();
+            Label done = b0.newLabel();
+            b0.iload(idx);
+            b0.aload(arraySlot);
+            b0.arraylength();
+            b0.if_icmpge(done);
+            // array[idx] = ptr.address() == 0 ? null : ptr.reinterpret(Long.MAX_VALUE).getString(0, charset)
+            b0.aload(arraySlot);
+            b0.iload(idx);
+            b0.aload(segmentSlot);
+            b0.getstatic(CD_ValueLayout, "ADDRESS", CD_AddressLayout);
+            b0.iload(idx);
+            b0.i2l();
+            b0.invokeinterface(CD_MemorySegment, "getAtIndex",
+                    MethodTypeDesc.of(CD_MemorySegment, CD_AddressLayout, CD_long));
+            b0.dup();
+            b0.invokeinterface(CD_MemorySegment, "address", MethodTypeDesc.of(CD_long));
+            b0.lconst_0();
+            b0.lcmp();
+            b0.ifThenElse(Opcode.IFNE, b1 -> {
+                b1.loadConstant(Long.MAX_VALUE);
+                b1.invokeinterface(CD_MemorySegment, "reinterpret", MethodTypeDesc.of(CD_MemorySegment, CD_long));
+                b1.lconst_0();
+                loadCharset(b1);
+                b1.invokeinterface(CD_MemorySegment, "getString", MethodTypeDesc.of(CD_String, CD_long, CD_Charset));
+            }, b1 -> {
+                b1.pop();
+                b1.aconst_null();
+            });
+            b0.aastore();
+            b0.iinc(idx, 1);
+            b0.goto_(loop);
+            b0.labelBinding(done);
         }
     }
 

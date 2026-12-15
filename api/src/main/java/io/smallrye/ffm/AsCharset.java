@@ -13,6 +13,7 @@ import java.lang.annotation.Target;
  * <ul>
  * <li>{@code String}</li>
  * <li>{@code char[]} (as a UTF-16 source/target)</li>
+ * <li>{@code String[]} (for each element)</li>
  * </ul>
  * The default character encoding is the platform native encoding.
  */

@@ -10,11 +10,13 @@ import java.lang.constant.MethodTypeDesc;
 import java.lang.reflect.Field;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.stream.IntStream;
 
 import org.apache.maven.plugin.MojoFailureException;
+import org.apache.maven.plugin.logging.SystemStreamLog;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -48,7 +50,22 @@ public final class UnsupportedTypeTest {
     @Test
     public void testStringArrayInOnlyIsAccepted() throws Exception {
         writeNative("strlenArray", MethodTypeDesc.of(CD_long, CD_String.arrayType()), List.of(List.of(IN)));
-        transform();
+        assertEquals(List.of(), transform());
+    }
+
+    @Test
+    public void testStringArrayWithoutInOrOutWarns() throws Exception {
+        writeNative("strlenArray", MethodTypeDesc.of(CD_long, CD_String.arrayType()), List.of());
+        List<String> warnings = transform();
+        assertEquals(1, warnings.size(), warnings.toString());
+        assertTrue(warnings.get(0).startsWith("Native method org.example.Natives.strlenArray: parameter 0 (p0) has neither"),
+                warnings.get(0));
+    }
+
+    @Test
+    public void testStringArrayInOutDoesNotWarn() throws Exception {
+        writeNative("strlenArray", MethodTypeDesc.of(CD_long, CD_String.arrayType()), List.of(List.of(IN, OUT)));
+        assertEquals(List.of(), transform());
     }
 
     @Test
@@ -98,12 +115,20 @@ public final class UnsupportedTypeTest {
         transform();
     }
 
-    private void transform() throws Exception {
+    private List<String> transform() throws Exception {
+        List<String> warnings = new ArrayList<>();
         TransformMojo mojo = new TransformMojo();
+        mojo.setLog(new SystemStreamLog() {
+            @Override
+            public void warn(CharSequence content) {
+                warnings.add(content.toString());
+            }
+        });
         Field field = TransformMojo.class.getDeclaredField("classesDirectory");
         field.setAccessible(true);
         field.set(mojo, dir.toFile());
         mojo.execute();
+        return warnings;
     }
 
     /**
@@ -123,6 +148,6 @@ public final class UnsupportedTypeTest {
             });
         });
         Files.write(pkg.resolve("Natives.class"), bytes);
-        assertEquals(1, Files.list(pkg).count());
+        assertTrue(Files.exists(pkg.resolve("Natives.class")));
     }
 }

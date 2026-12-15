@@ -77,6 +77,15 @@ public final class StringArrayTest {
     }
 
     /**
+     * A {@code null} array is passed as {@code NULL} for {@code @Out} only too.
+     */
+    @Test
+    public void testNullOutArray() {
+        assumeTrue(StringArrayTest.class.getModule().isNativeAccessEnabled());
+        assertEquals(7, strtol("7", null, 10));
+    }
+
+    /**
      * An input array is followed by a {@code NULL} element, so that functions which expect a {@code NULL}-terminated
      * array find its end, and {@code null} elements are passed as {@code NULL}.
      */
@@ -109,5 +118,5 @@ public final class StringArrayTest {
     private static native long strtolIn(String str, @In String[] endptr, int base);
 
     @Link
-    private static native int getsubopt(String[] optionp, @In String[] tokens, @Out String[] valuep);
+    private static native int getsubopt(@In @Out String[] optionp, @In String[] tokens, @Out String[] valuep);
 }
