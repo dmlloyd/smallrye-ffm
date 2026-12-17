@@ -504,7 +504,7 @@ public final class Bootstraps {
 
     retType := type | 'V'
 
-    intType := 'B' | 'S' | 'I' | 'J' | 'c' | 's' | 'i' | 'l'
+    intType := 'B' | 'S' | 'I' | 'J' | 'c' | 's' | 'i' | 'l' | '*'
      * </code></pre>
      * The following flags are recognized:
      * <ul>
@@ -565,38 +565,17 @@ public final class Bootstraps {
         int argStart = -1;
         // always accept the function pointer as the first argument
         int argCount = 1;
-        // initial scan & validation
+        // initial scan & validation: flag* '(' type* ('~' type*)? ')' retType
         int nameLen = descStr.length();
-        out: for (int h = 0; h < nameLen; h++) {
-            switch (descStr.charAt(h)) {
-                case '(' -> {
-                    argStart = h + 1;
-                    for (h++; h < nameLen; h++) {
-                        switch (descStr.charAt(h)) {
-                            case 'u', 's' -> {
-                                h++;
-                                argCount++;
-                            }
-                            case 'e', 'c', 'w', '*', 'Z', 'F', 'D' -> argCount++;
-                            // argCount includes the function pointer, which has no layout
-                            case '~' -> variadic = argCount - 1;
-                            case ')' -> {
-                                for (h++; h < nameLen; h++) {
-                                    switch (descStr.charAt(h)) {
-                                        case 'u', 's' -> h++;
-                                        case 'e', 'c', 'w', '*', 'Z', 'V' -> {
-                                        }
-                                    }
-                                }
-                                // OK
-                                break out;
-                            }
-                            default -> throw invalidDesc(descStr);
-                        }
-                    }
-                    // unexpected end of dec
-                    throw invalidDesc(descStr);
-                }
+        int h = 0;
+        while (h < nameLen) {
+            char ch = descStr.charAt(h);
+            if (ch == '(') {
+                h++;
+                argStart = h;
+                break;
+            }
+            switch (ch) {
                 case 'e' -> captureErrno = true;
                 case 'E' -> captureLastError = true;
                 case 'W' -> captureWSALastError = true;
@@ -604,8 +583,29 @@ public final class Bootstraps {
                 case 'R' -> criticalHeap = true;
                 default -> throw invalidDesc(descStr);
             }
+            h++;
         }
         if (argStart == -1) {
+            throw invalidDesc(descStr);
+        }
+        while (h < nameLen && descStr.charAt(h) != ')') {
+            if (descStr.charAt(h) == '~') {
+                if (variadic >= 0) {
+                    throw invalidDesc(descStr);
+                }
+                // argCount includes the function pointer, which has no layout
+                variadic = argCount - 1;
+                h++;
+            } else {
+                h = scanDescType(descStr, h, false);
+                if (h < 0) {
+                    throw invalidDesc(descStr);
+                }
+                argCount++;
+            }
+        }
+        // require closing ')', followed by exactly one return type consuming the rest of the string
+        if (h >= nameLen || scanDescType(descStr, h + 1, true) != nameLen) {
             throw invalidDesc(descStr);
         }
 
@@ -614,15 +614,23 @@ public final class Bootstraps {
             size++;
         }
         int capture = 0;
-        if (captureErrno)
+        if (captureErrno) {
             capture++;
-        if (captureLastError)
+        }
+        if (captureLastError) {
             capture++;
-        if (captureWSALastError)
+        }
+        if (captureWSALastError) {
             capture++;
+        }
         if (capture != 0) {
             size++;
             argCount++;
+        }
+        if (type.parameterCount() != argCount) {
+            throw new WrongMethodTypeException(
+                    "Incompatible parameter count (expected " + argCount + " for " + descStr + " but got "
+                            + type.parameterCount() + ")");
         }
         if (variadic >= 0) {
             size++;
@@ -854,6 +862,35 @@ public final class Bootstraps {
 
     private static IllegalArgumentException invalidDesc(final String name) {
         return new IllegalArgumentException("Invalid native descriptor: " + name);
+    }
+
+    /**
+     * Validate and advance past one descriptor type element at {@code offs}.
+     *
+     * @param desc the native descriptor string
+     * @param offs the starting index of the type element
+     * @param allowVoid {@code true} if {@code 'V'} (void return) is allowed
+     * @return the index immediately after the element, or {@code -1} if invalid
+     */
+    private static int scanDescType(String desc, int offs, boolean allowVoid) {
+        int len = desc.length();
+        if (offs >= len) {
+            return -1;
+        }
+        return switch (desc.charAt(offs)) {
+            case 'u', 's' -> {
+                if (offs + 1 >= len) {
+                    yield -1;
+                }
+                yield switch (desc.charAt(offs + 1)) {
+                    case 'B', 'S', 'I', 'J', 'c', 's', 'i', 'l', '*' -> offs + 2;
+                    default -> -1;
+                };
+            }
+            case 'e', 'c', 'w', '*', 'Z', 'F', 'D' -> offs + 1;
+            case 'V' -> allowVoid ? offs + 1 : -1;
+            default -> -1;
+        };
     }
 
     private static int charCount(String desc, int offs) {

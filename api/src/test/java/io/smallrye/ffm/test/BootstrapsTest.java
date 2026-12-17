@@ -11,6 +11,7 @@ import java.lang.foreign.SymbolLookup;
 import java.lang.invoke.CallSite;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodType;
+import java.lang.invoke.WrongMethodTypeException;
 import java.util.Optional;
 
 import org.junit.jupiter.api.Test;
@@ -149,6 +150,20 @@ public final class BootstrapsTest {
         } else if (OS.current() == OS.WINDOWS) {
             assertFalse(AsType.stdc_wchar_t.isSigned());
         }
+    }
+
+    @Test
+    public void testDowncallInvalidDescriptors() {
+        assumeTrue(BootstrapsTest.class.getModule().isNativeAccessEnabled());
+        MethodType voidType = MethodType.methodType(void.class, MemorySegment.class);
+        for (String bad : new String[] {
+                "", "(", "()", "(u", "(u)", "(u))V", "(uX)V",
+                "()u", "()uX", "()X", "()VV", "()sIsI", "(~sI~sI)V"
+        }) {
+            assertThrows(IllegalArgumentException.class, () -> Bootstraps.downcall(lookup(), bad, voidType), bad);
+        }
+        assertThrows(WrongMethodTypeException.class, () -> Bootstraps.downcall(lookup(), "(sI)V", voidType));
+        assertThrows(WrongMethodTypeException.class, () -> Bootstraps.downcall(lookup(), "e()V", voidType));
     }
 
     @Test
