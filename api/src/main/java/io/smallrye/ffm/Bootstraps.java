@@ -4,6 +4,7 @@ import static java.lang.invoke.MethodHandles.*;
 
 import java.lang.foreign.Arena;
 import java.lang.foreign.FunctionDescriptor;
+import java.lang.foreign.GroupLayout;
 import java.lang.foreign.Linker;
 import java.lang.foreign.MemoryLayout;
 import java.lang.foreign.MemorySegment;
@@ -183,6 +184,349 @@ public final class Bootstraps {
             base = base.withName(name);
         }
         return base;
+    }
+
+    /**
+     * A constant bootstrap which produces a naturally aligned C {@code struct} layout from the given member layouts.
+     * Padding is inserted before each member as needed to satisfy its alignment, and tail padding is appended so that
+     * the total byte size is a multiple of the structure's maximum alignment.
+     *
+     * @param lookup the caller lookup (populated by the JDK) (must not be {@code null})
+     * @param name the layout name, or {@code _} for no name
+     * @param type the type {@code StructLayout.class} (must not be {@code null})
+     * @param elements the named member layouts in declaration order (must not be {@code null})
+     * @return the naturally aligned structure layout (not {@code null})
+     */
+    public static StructLayout naturalStructLayout(MethodHandles.Lookup lookup, String name, Class<StructLayout> type,
+            MemoryLayout... elements) {
+        if (type != StructLayout.class) {
+            throw wrongType();
+        }
+        List<MemoryLayout> padded = new ArrayList<>(elements.length * 2 + 1);
+        long offset = 0L;
+        long maxAlign = 1L;
+        for (MemoryLayout element : elements) {
+            long align = element.byteAlignment();
+            if (align > maxAlign) {
+                maxAlign = align;
+            }
+            long rem = offset % align;
+            if (rem != 0L) {
+                long pad = align - rem;
+                padded.add(MemoryLayout.paddingLayout(pad));
+                offset += pad;
+            }
+            padded.add(element);
+            offset += element.byteSize();
+        }
+        long tailRem = offset % maxAlign;
+        if (tailRem != 0L) {
+            padded.add(MemoryLayout.paddingLayout(maxAlign - tailRem));
+        }
+        StructLayout base = MemoryLayout.structLayout(padded.toArray(MemoryLayout[]::new));
+        if (name != null && !name.isEmpty() && !name.equals("_")) {
+            base = base.withName(name);
+        }
+        return base;
+    }
+
+    /**
+     * A constant bootstrap which produces a C {@code union} layout from the given member layouts,
+     * padded to a multiple of the union's maximum member alignment so it can be used directly in sequence layouts.
+     *
+     * @param lookup the caller lookup (populated by the JDK) (must not be {@code null})
+     * @param name the layout name, or {@code _} for no name
+     * @param type the type {@code UnionLayout.class} (must not be {@code null})
+     * @param elements the named member layouts (must not be {@code null})
+     * @return the union layout (not {@code null})
+     */
+    public static UnionLayout naturalUnionLayout(MethodHandles.Lookup lookup, String name, Class<UnionLayout> type,
+            MemoryLayout... elements) {
+        if (type != UnionLayout.class) {
+            throw wrongType();
+        }
+        long maxSize = 0L;
+        long maxAlign = 1L;
+        for (MemoryLayout element : elements) {
+            if (element.byteSize() > maxSize) {
+                maxSize = element.byteSize();
+            }
+            if (element.byteAlignment() > maxAlign) {
+                maxAlign = element.byteAlignment();
+            }
+        }
+        long rem = maxSize % maxAlign;
+        long paddedSize = rem == 0L ? maxSize : maxSize + (maxAlign - rem);
+        MemoryLayout[] all;
+        if (paddedSize > maxSize) {
+            all = new MemoryLayout[elements.length + 1];
+            System.arraycopy(elements, 0, all, 0, elements.length);
+            all[elements.length] = MemoryLayout.paddingLayout(paddedSize);
+        } else {
+            all = elements;
+        }
+        UnionLayout base = MemoryLayout.unionLayout(all);
+        if (name != null && !name.isEmpty() && !name.equals("_")) {
+            base = base.withName(name);
+        }
+        return base;
+    }
+
+    /**
+     * Dynamic constant bootstrap to acquire the in-memory storage {@link ValueLayout} for an {@link AsType} name.
+     * Unlike downcall parameter/return layouts, storage layouts never widen sub-64-bit unsigned types.
+     *
+     * @param lookup the caller lookup, provided by the JVM (must not be {@code null})
+     * @param name the name for the returned value layout, or {@code _} for no name
+     * @param type {@code ValueLayout.class}, provided by the JVM (must not be {@code null})
+     * @param asTypeName the {@link AsType} enum constant name (must not be {@code null})
+     * @return the storage value layout (not {@code null})
+     */
+    public static ValueLayout storageLayout(MethodHandles.Lookup lookup, String name, Class<ValueLayout> type,
+            String asTypeName) {
+        return storageLayout(lookup, name, type, asTypeName, -1L);
+    }
+
+    /**
+     * Dynamic constant bootstrap to acquire the in-memory storage {@link ValueLayout} for an {@link AsType} name
+     * with an explicit byte alignment override (for example {@code 1} for packed structures).
+     *
+     * @param lookup the caller lookup, provided by the JVM (must not be {@code null})
+     * @param name the name for the returned value layout, or {@code _} for no name
+     * @param type {@code ValueLayout.class}, provided by the JVM (must not be {@code null})
+     * @param asTypeName the {@link AsType} enum constant name (must not be {@code null})
+     * @param alignment the byte alignment to apply, or {@code <= 0} to keep natural alignment
+     * @return the storage value layout (not {@code null})
+     */
+    public static ValueLayout storageLayout(MethodHandles.Lookup lookup, String name, Class<ValueLayout> type,
+            String asTypeName, long alignment) {
+        if (type != ValueLayout.class) {
+            throw wrongType();
+        }
+        ValueLayout base = storageLayoutOf(AsType.valueOf(asTypeName));
+        if (alignment > 0L && alignment != base.byteAlignment()) {
+            base = base.withByteAlignment(alignment);
+        }
+        if (name != null && !name.isEmpty() && !name.equals("_")) {
+            base = base.withName(name);
+        }
+        return base;
+    }
+
+    /**
+     * {@return the exact in-memory storage {@link ValueLayout} for the given {@link AsType} on the current platform}
+     *
+     * @param asType the native type (must not be {@code null} and must not be {@link AsType#void_})
+     */
+    public static ValueLayout storageLayoutOf(AsType asType) {
+        Assert.checkNotNullParam("asType", asType);
+        return switch (asType.name()) {
+            case "stdc_char", "stdc_signed_char", "stdc_unsigned_char", "s8", "u8" -> ValueLayout.JAVA_BYTE;
+            case "stdc_short", "s16" -> ValueLayout.JAVA_SHORT;
+            case "stdc_unsigned_short", "u16" -> ValueLayout.JAVA_CHAR;
+            case "stdc_int", "stdc_unsigned_int", "s32", "u32" -> ValueLayout.JAVA_INT;
+            case "stdc_long", "stdc_unsigned_long" -> stdc_long_layout;
+            case "stdc_long_long", "stdc_unsigned_long_long", "s64", "u64", "off_t" -> ValueLayout.JAVA_LONG;
+            case "stdc_bool" -> ValueLayout.JAVA_BOOLEAN;
+            case "stdc_wchar_t" -> stdc_wchar_storage_layout;
+            case "intptr", "uintptr", "ssize_t", "size_t" -> ptr_as_int_layout;
+            case "f32" -> ValueLayout.JAVA_FLOAT;
+            case "f64" -> ValueLayout.JAVA_DOUBLE;
+            case "ptr" -> ValueLayout.ADDRESS;
+            case "void_" -> throw new IllegalArgumentException("void_ has no storage layout");
+            default -> throw new IllegalArgumentException("Unknown AsType: " + asType);
+        };
+    }
+
+    /**
+     * Dynamic constant bootstrap which evaluates ordered {@code (condition, layout)} pairs using first-match
+     * platform resolution against the current {@link OS} and {@link CPU}.
+     * <p>
+     * Each rule consists of a {@link String} condition followed by a {@link MemoryLayout} (or {@code null} to explicitly
+     * mark the matching platform as unsupported). If no rule matches, {@code null} is returned so callers may fail fast
+     * with {@link #requireLayout(MemoryLayout, String)}.
+     *
+     * @param lookup the caller lookup, provided by the JVM (must not be {@code null})
+     * @param name the layout name to apply if matched, or {@code _} for no name
+     * @param type the expected layout class (must be assignable to {@link MemoryLayout})
+     * @param rules alternating {@code String} condition and {@code MemoryLayout} (or {@code null}) pairs
+     * @return the first matched layout, or {@code null} if unsupported on the current platform
+     */
+    public static MemoryLayout platformLayout(MethodHandles.Lookup lookup, String name,
+            Class<? extends MemoryLayout> type, Object... rules) {
+        if (!MemoryLayout.class.isAssignableFrom(type)) {
+            throw wrongType();
+        }
+        if ((rules.length & 1) != 0) {
+            throw new IllegalArgumentException("Platform rules must be alternating (condition, layout) pairs");
+        }
+        for (int i = 0; i < rules.length; i += 2) {
+            if (!(rules[i] instanceof String condition)) {
+                throw new IllegalArgumentException("Expected String condition at rule index " + i);
+            }
+            if (matchesPlatform(condition)) {
+                Object raw = rules[i + 1];
+                if (raw == null) {
+                    return null;
+                }
+                MemoryLayout candidate = (MemoryLayout) raw;
+                if (name != null && !name.isEmpty() && !name.equals("_")) {
+                    candidate = candidate.withName(name);
+                }
+                if (!type.isInstance(candidate)) {
+                    throw wrongType();
+                }
+                return candidate;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Dynamic constant bootstrap which evaluates ordered {@code (condition, value)} pairs using first-match
+     * platform resolution against the current {@link OS} and {@link CPU}.
+     *
+     * @param lookup the caller lookup, provided by the JVM (must not be {@code null})
+     * @param name ignored
+     * @param type {@code String.class} (must not be {@code null})
+     * @param rules alternating {@code String} condition and {@code String} value pairs
+     * @return the first matched value, or {@code null} if no rule matches
+     */
+    public static String platformString(MethodHandles.Lookup lookup, String name, Class<String> type, Object... rules) {
+        if (type != String.class) {
+            throw wrongType();
+        }
+        if ((rules.length & 1) != 0) {
+            throw new IllegalArgumentException("Platform rules must be alternating (condition, value) pairs");
+        }
+        for (int i = 0; i < rules.length; i += 2) {
+            if (!(rules[i] instanceof String condition)) {
+                throw new IllegalArgumentException("Expected String condition at rule index " + i);
+            }
+            if (matchesPlatform(condition)) {
+                return (String) rules[i + 1];
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Ensure that a platform-resolved {@link MemoryLayout} is present, throwing {@link UnsupportedOperationException}
+     * if the type is not supported on the current runtime platform.
+     *
+     * @param <L> the layout type
+     * @param layout the resolved layout (may be {@code null})
+     * @param typeName the human-readable structure or union name (must not be {@code null})
+     * @return {@code layout} if non-null
+     * @throws UnsupportedOperationException if {@code layout} is {@code null}
+     */
+    public static <L extends MemoryLayout> L requireLayout(L layout, String typeName) {
+        if (layout == null) {
+            throw new UnsupportedOperationException(
+                    "Type " + typeName + " is not supported on platform " + OS.current() + "/" + CPU.host());
+        }
+        return layout;
+    }
+
+    /**
+     * Dynamic constant bootstrap that resolves the byte offset of a named member within a {@link GroupLayout},
+     * or {@code -1L} if {@code layout} is {@code null} or does not declare the member on the current platform.
+     *
+     * @param lookup the caller lookup, provided by the JVM (must not be {@code null})
+     * @param fieldName the member name (must not be {@code null})
+     * @param type {@code Long.class} or {@code long.class} (must not be {@code null})
+     * @param layout the enclosing group layout (may be {@code null} if platform is unsupported)
+     * @return the member byte offset, or {@code -1L} if unavailable
+     */
+    public static long fieldOffset(MethodHandles.Lookup lookup, String fieldName, Class<Long> type, MemoryLayout layout) {
+        if (type != Long.class && type != long.class) {
+            throw wrongType();
+        }
+        if (layout instanceof GroupLayout group && hasMember(group, fieldName)) {
+            return group.byteOffset(MemoryLayout.PathElement.groupElement(fieldName));
+        }
+        return -1L;
+    }
+
+    /**
+     * Ensure that a member byte offset is valid (non-negative), throwing {@link UnsupportedOperationException}
+     * if the member is not present on the current runtime platform.
+     *
+     * @param offset the resolved byte offset
+     * @param memberDesc the human-readable member description (must not be {@code null})
+     * @return {@code offset} if non-negative
+     * @throws UnsupportedOperationException if {@code offset < 0}
+     */
+    public static long requireOffset(long offset, String memberDesc) {
+        if (offset < 0L) {
+            throw new UnsupportedOperationException(
+                    "Member " + memberDesc + " is not available on platform " + OS.current() + "/" + CPU.host());
+        }
+        return offset;
+    }
+
+    private static boolean hasMember(GroupLayout group, String name) {
+        for (MemoryLayout m : group.memberLayouts()) {
+            if (m.name().isPresent() && m.name().get().equals(name)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean matchesPlatform(String condition) {
+        if (condition == null || condition.isEmpty() || condition.equals("*")) {
+            return true;
+        }
+        String currentOs = OS.current().name();
+        String currentCpu = CPU.host().name();
+        for (String clause : condition.split(";")) {
+            String trimmed = clause.trim();
+            if (trimmed.isEmpty() || trimmed.equals("*")) {
+                continue;
+            }
+            int eq = trimmed.indexOf('=');
+            if (eq <= 0) {
+                throw new IllegalArgumentException("Invalid platform condition clause: " + trimmed);
+            }
+            String key = trimmed.substring(0, eq).trim();
+            String spec = trimmed.substring(eq + 1).trim();
+            boolean ok = switch (key) {
+                case "os" -> matchesSpec(spec, currentOs);
+                case "cpu" -> matchesSpec(spec, currentCpu);
+                default -> throw new IllegalArgumentException("Unknown platform condition key: " + key);
+            };
+            if (!ok) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean matchesSpec(String spec, String current) {
+        if (spec.isEmpty() || spec.equals("*")) {
+            return true;
+        }
+        boolean hasPositive = false;
+        boolean matchedPositive = false;
+        for (String rawToken : spec.split(",")) {
+            String token = rawToken.trim();
+            if (token.isEmpty()) {
+                continue;
+            }
+            if (token.startsWith("!")) {
+                String excluded = token.substring(1).trim();
+                if (excluded.equalsIgnoreCase(current)) {
+                    return false;
+                }
+            } else {
+                hasPositive = true;
+                if (token.equals("*") || token.equalsIgnoreCase(current)) {
+                    matchedPositive = true;
+                }
+            }
+        }
+        return !hasPositive || matchedPositive;
     }
 
     /**
@@ -965,6 +1309,7 @@ public final class Bootstraps {
     private static final ValueLayout stdc_unsigned_long_return_layout;
     private static final ValueLayout stdc_char_layout;
     private static final ValueLayout stdc_char_stack_param_layout;
+    private static final ValueLayout stdc_wchar_storage_layout;
     private static final ValueLayout stdc_wchar_param_layout;
     private static final ValueLayout stdc_wchar_return_layout;
     private static final ValueLayout ptr_as_int_layout;
@@ -1018,6 +1363,7 @@ public final class Bootstraps {
             };
         };
         ValueLayout stdc_wchar_layout = (ValueLayout) layouts.get("wchar_t");
+        stdc_wchar_storage_layout = stdc_wchar_layout;
         // On Darwin AArch64, non-variadic sub-8-byte args spilled to the stack pack at 1 byte; other ABIs pad stack
         // slots, so u8 stays zero-extended in JAVA_INT.
         u8_stack_param_layout = darwin_aarch64 ? ValueLayout.JAVA_BYTE : ValueLayout.JAVA_INT;
@@ -2095,6 +2441,46 @@ public final class Bootstraps {
     }
 
     @SuppressWarnings("unused")
+    private static int b2ub(byte val) {
+        return val & 0xff;
+    }
+
+    @SuppressWarnings("unused")
+    private static long b2ubl(byte val) {
+        return val & 0xffL;
+    }
+
+    @SuppressWarnings("unused")
+    private static short b2ubs(byte val) {
+        return (short) (val & 0xff);
+    }
+
+    @SuppressWarnings("unused")
+    private static char b2ubc(byte val) {
+        return (char) (val & 0xff);
+    }
+
+    @SuppressWarnings("unused")
+    private static float b2ubf(byte val) {
+        return val & 0xff;
+    }
+
+    @SuppressWarnings("unused")
+    private static double b2ubd(byte val) {
+        return val & 0xff;
+    }
+
+    @SuppressWarnings("unused")
+    private static String p2str(MemorySegment val) {
+        return val == null || val.address() == 0L ? null : val.reinterpret(Long.MAX_VALUE).getString(0L);
+    }
+
+    @SuppressWarnings("unused")
+    private static MemorySegment str2p(String val) {
+        return val == null ? MemorySegment.NULL : Arena.ofAuto().allocateFrom(val);
+    }
+
+    @SuppressWarnings("unused")
     private static boolean b2z(byte val) {
         return val != 0;
     }
@@ -2626,8 +3012,369 @@ public final class Bootstraps {
                 "Incompatible types (expected " + type + " but downcall type is " + downcallType + ")");
     }
 
+    /**
+     * Invoke-dynamic bootstrap for reading a scalar or pointer member of a {@link Struct @Struct} or {@link Union @Union}.
+     * The call site signature must be {@code (MemorySegment) -> FieldType}.
+     *
+     * @param lookup the caller lookup, provided by the JVM (must not be {@code null})
+     * @param fieldName the structure or union member name (must not be {@code null})
+     * @param type the call site method type {@code (MemorySegment) -> T} (must not be {@code null})
+     * @param layout the resolved group layout, or {@code null} if unsupported on this platform
+     * @param asTypeName the {@link AsType} name for the member on this platform (must not be {@code null})
+     * @return a call site which reads and converts the member value (not {@code null})
+     */
+    public static CallSite structGet(MethodHandles.Lookup lookup, String fieldName, MethodType type,
+            MemoryLayout layout, String asTypeName) {
+        if (type.parameterCount() != 1 || type.parameterType(0) != MemorySegment.class || type.returnType() == void.class) {
+            throw wrongType();
+        }
+        if (layout == null) {
+            return new ConstantCallSite(throwUnsupportedHandle(
+                    "Type is not supported on platform " + OS.current() + "/" + CPU.host(), type));
+        }
+        if (!(layout instanceof GroupLayout group) || !hasMember(group, fieldName)) {
+            return new ConstantCallSite(throwUnsupportedHandle(
+                    "Member " + fieldName + " is not available on platform " + OS.current() + "/" + CPU.host(), type));
+        }
+        MemoryLayout member = group.select(MemoryLayout.PathElement.groupElement(fieldName));
+        if (!(member instanceof ValueLayout vl)) {
+            throw new IllegalArgumentException("Member " + fieldName + " is not a scalar or pointer value layout");
+        }
+        AsType asType = AsType.valueOf(asTypeName);
+        ValueLayout expected = storageLayoutOf(asType);
+        if (vl.byteSize() != expected.byteSize()) {
+            throw new IllegalArgumentException("Member " + fieldName + " layout byteSize " + vl.byteSize()
+                    + " does not match AsType " + asType + " byteSize " + expected.byteSize());
+        }
+        long offset = group.byteOffset(MemoryLayout.PathElement.groupElement(fieldName));
+        MethodHandle mh = MethodHandles.insertArguments(vl.varHandle().toMethodHandle(VarHandle.AccessMode.GET), 1, offset);
+        MethodHandle conv = outputConvOfStorage(lookup, asType, type.returnType());
+        if (conv != null) {
+            mh = MethodHandles.filterReturnValue(mh, conv);
+        }
+        if (!mh.type().equals(type)) {
+            throw wrongType(type, mh.type());
+        }
+        return new ConstantCallSite(mh);
+    }
+
+    /**
+     * Invoke-dynamic bootstrap for writing a scalar or pointer member of a {@link Struct @Struct} or {@link Union @Union}.
+     * The call site signature must be {@code (MemorySegment, FieldType) -> void}.
+     *
+     * @param lookup the caller lookup, provided by the JVM (must not be {@code null})
+     * @param fieldName the structure or union member name (must not be {@code null})
+     * @param type the call site method type {@code (MemorySegment, T) -> void} (must not be {@code null})
+     * @param layout the resolved group layout, or {@code null} if unsupported on this platform
+     * @param asTypeName the {@link AsType} name for the member on this platform (must not be {@code null})
+     * @return a call site which converts and writes the member value (not {@code null})
+     */
+    public static CallSite structSet(MethodHandles.Lookup lookup, String fieldName, MethodType type,
+            MemoryLayout layout, String asTypeName) {
+        if (type.parameterCount() != 2 || type.parameterType(0) != MemorySegment.class || type.returnType() != void.class) {
+            throw wrongType();
+        }
+        if (layout == null) {
+            return new ConstantCallSite(throwUnsupportedHandle(
+                    "Type is not supported on platform " + OS.current() + "/" + CPU.host(), type));
+        }
+        if (!(layout instanceof GroupLayout group) || !hasMember(group, fieldName)) {
+            return new ConstantCallSite(throwUnsupportedHandle(
+                    "Member " + fieldName + " is not available on platform " + OS.current() + "/" + CPU.host(), type));
+        }
+        MemoryLayout member = group.select(MemoryLayout.PathElement.groupElement(fieldName));
+        if (!(member instanceof ValueLayout vl)) {
+            throw new IllegalArgumentException("Member " + fieldName + " is not a scalar or pointer value layout");
+        }
+        AsType asType = AsType.valueOf(asTypeName);
+        ValueLayout expected = storageLayoutOf(asType);
+        if (vl.byteSize() != expected.byteSize()) {
+            throw new IllegalArgumentException("Member " + fieldName + " layout byteSize " + vl.byteSize()
+                    + " does not match AsType " + asType + " byteSize " + expected.byteSize());
+        }
+        long offset = group.byteOffset(MemoryLayout.PathElement.groupElement(fieldName));
+        MethodHandle mh = MethodHandles.insertArguments(vl.varHandle().toMethodHandle(VarHandle.AccessMode.SET), 1, offset);
+        Class<?> valType = type.parameterType(1);
+        MethodHandle conv = inputConvOfStorage(asType, valType);
+        if (conv != null) {
+            if (conv.type().parameterType(0) != valType) {
+                conv = conv.asType(conv.type().changeParameterType(0, valType));
+            }
+            mh = MethodHandles.filterArguments(mh, 1, conv);
+        }
+        if (!mh.type().equals(type)) {
+            throw wrongType(type, mh.type());
+        }
+        return new ConstantCallSite(mh);
+    }
+
+    /**
+     * Invoke-dynamic bootstrap for reading an element from a contiguous native scalar or pointer array.
+     * The call site signature must be {@code (MemorySegment, long) -> ElementType}.
+     *
+     * @param lookup the caller lookup, provided by the JVM (must not be {@code null})
+     * @param asTypeName the {@link AsType} name for the array elements (must not be {@code null})
+     * @param type the call site method type {@code (MemorySegment, long) -> T} (must not be {@code null})
+     * @return a call site which reads and converts the element at the given index (not {@code null})
+     */
+    public static CallSite arrayGet(MethodHandles.Lookup lookup, String asTypeName, MethodType type) {
+        if (type.parameterCount() != 2 || type.parameterType(0) != MemorySegment.class
+                || type.parameterType(1) != long.class || type.returnType() == void.class) {
+            throw wrongType();
+        }
+        AsType asType = AsType.valueOf(asTypeName);
+        ValueLayout vl = storageLayoutOf(asType);
+        MethodHandle mh = MethodHandles.insertArguments(
+                vl.arrayElementVarHandle().toMethodHandle(VarHandle.AccessMode.GET), 1, 0L);
+        MethodHandle conv = outputConvOfStorage(lookup, asType, type.returnType());
+        if (conv != null) {
+            mh = MethodHandles.filterReturnValue(mh, conv);
+        }
+        if (!mh.type().equals(type)) {
+            throw wrongType(type, mh.type());
+        }
+        return new ConstantCallSite(mh);
+    }
+
+    /**
+     * Invoke-dynamic bootstrap for writing an element into a contiguous native scalar or pointer array.
+     * The call site signature must be {@code (MemorySegment, long, ElementType) -> void}.
+     *
+     * @param lookup the caller lookup, provided by the JVM (must not be {@code null})
+     * @param asTypeName the {@link AsType} name for the array elements (must not be {@code null})
+     * @param type the call site method type {@code (MemorySegment, long, T) -> void} (must not be {@code null})
+     * @return a call site which converts and writes the element at the given index (not {@code null})
+     */
+    public static CallSite arraySet(MethodHandles.Lookup lookup, String asTypeName, MethodType type) {
+        if (type.parameterCount() != 3 || type.parameterType(0) != MemorySegment.class
+                || type.parameterType(1) != long.class || type.returnType() != void.class) {
+            throw wrongType();
+        }
+        AsType asType = AsType.valueOf(asTypeName);
+        ValueLayout vl = storageLayoutOf(asType);
+        MethodHandle mh = MethodHandles.insertArguments(
+                vl.arrayElementVarHandle().toMethodHandle(VarHandle.AccessMode.SET), 1, 0L);
+        Class<?> valType = type.parameterType(2);
+        MethodHandle conv = inputConvOfStorage(asType, valType);
+        if (conv != null) {
+            if (conv.type().parameterType(0) != valType) {
+                conv = conv.asType(conv.type().changeParameterType(0, valType));
+            }
+            mh = MethodHandles.filterArguments(mh, 2, conv);
+        }
+        if (!mh.type().equals(type)) {
+            throw wrongType(type, mh.type());
+        }
+        return new ConstantCallSite(mh);
+    }
+
+    /**
+     * Read a pointer at {@code offset} inside {@code segment} and reinterpret it to {@code targetLayout.byteSize()}
+     * if non-null, returning {@link MemorySegment#NULL} if the stored address is zero.
+     *
+     * @param segment the enclosing segment (must not be {@code null})
+     * @param offset the byte offset of the pointer field
+     * @param targetLayout the target layout (must not be {@code null})
+     * @return the reinterpreted target segment, or {@link MemorySegment#NULL} if the pointer is {@code NULL}
+     */
+    public static MemorySegment readStructPtr(MemorySegment segment, long offset, MemoryLayout targetLayout) {
+        MemorySegment ptr = segment.get(ValueLayout.ADDRESS, offset);
+        return reinterpretStruct(ptr, targetLayout);
+    }
+
+    /**
+     * Reinterpret a returned or loaded struct pointer {@link MemorySegment} to {@code targetLayout.byteSize()}
+     * if non-null, returning {@link MemorySegment#NULL} if the pointer is {@code null} or its address is zero.
+     *
+     * @param ptr the pointer segment (may be {@code null})
+     * @param targetLayout the target layout (must not be {@code null})
+     * @return the reinterpreted segment, or {@link MemorySegment#NULL} if {@code ptr} is null/zero
+     */
+    public static MemorySegment reinterpretStruct(MemorySegment ptr, MemoryLayout targetLayout) {
+        if (ptr == null || ptr.address() == 0L) {
+            return MemorySegment.NULL;
+        }
+        return ptr.reinterpret(targetLayout.byteSize());
+    }
+
+    /**
+     * Read a C {@code char *} string pointer at {@code offset} inside {@code segment} using UTF-8,
+     * returning {@code null} if the stored pointer address is zero.
+     *
+     * @param segment the enclosing segment (must not be {@code null})
+     * @param offset the byte offset of the pointer field
+     * @return the decoded string, or {@code null} if the pointer is {@code NULL}
+     */
+    public static String readString(MemorySegment segment, long offset) {
+        return p2str(segment.get(ValueLayout.ADDRESS, offset));
+    }
+
+    /**
+     * Read a C {@code char *} string pointer at {@code offset} inside {@code segment} using the given charset,
+     * returning {@code null} if the stored pointer address is zero.
+     *
+     * @param segment the enclosing segment (must not be {@code null})
+     * @param offset the byte offset of the pointer field
+     * @param charset the character set (must not be {@code null})
+     * @return the decoded string, or {@code null} if the pointer is {@code NULL}
+     */
+    public static String readString(MemorySegment segment, long offset, Charset charset) {
+        MemorySegment ptr = segment.get(ValueLayout.ADDRESS, offset);
+        if (ptr.address() == 0L) {
+            return null;
+        }
+        return ptr.reinterpret(Long.MAX_VALUE).getString(0L, charset);
+    }
+
+    /**
+     * Write a Java {@link String} into a C {@code char *} pointer field at {@code offset} using UTF-8
+     * (allocated in an {@linkplain Arena#ofAuto() automatic arena}), or {@link MemorySegment#NULL} if {@code value}
+     * is {@code null}.
+     *
+     * @param segment the enclosing segment (must not be {@code null})
+     * @param offset the byte offset of the pointer field
+     * @param value the string value (may be {@code null})
+     */
+    public static void writeString(MemorySegment segment, long offset, String value) {
+        segment.set(ValueLayout.ADDRESS, offset, str2p(value));
+    }
+
+    /**
+     * Write a Java {@link String} into a C {@code char *} pointer field at {@code offset} using the given charset
+     * (allocated in an {@linkplain Arena#ofAuto() automatic arena}), or {@link MemorySegment#NULL} if {@code value}
+     * is {@code null}.
+     *
+     * @param segment the enclosing segment (must not be {@code null})
+     * @param offset the byte offset of the pointer field
+     * @param value the string value (may be {@code null})
+     * @param charset the character set (must not be {@code null})
+     */
+    public static void writeString(MemorySegment segment, long offset, String value, Charset charset) {
+        segment.set(ValueLayout.ADDRESS, offset,
+                value == null ? MemorySegment.NULL : Arena.ofAuto().allocateFrom(value, charset));
+    }
+
+    private static MethodHandle inputConvOfStorage(final AsType asType, final Class<?> type) {
+        final String desc = storageDescOf(asType);
+        final char dsChar = type.descriptorString().charAt(0);
+        return switch (asType.name()) {
+            case "u8", "stdc_unsigned_char" -> inputConvOfU8Byte(desc, 0, type, dsChar);
+            case "stdc_char" -> stdc_char_is_signed ? inputConvOfS8(desc, 0, type, dsChar)
+                    : inputConvOfU8Byte(desc, 0, type, dsChar);
+            case "s8", "stdc_signed_char" -> inputConvOfS8(desc, 0, type, dsChar);
+            case "u16", "stdc_unsigned_short" -> inputConvOfU16(desc, 0, type, dsChar);
+            case "s16", "stdc_short" -> inputConvOfS16(desc, 0, type, dsChar);
+            case "u32", "stdc_unsigned_int" -> inputConvOfU32(desc, 0, type, dsChar, false);
+            case "s32", "stdc_int" -> inputConvOfS32(desc, 0, type, dsChar);
+            case "stdc_long" -> stdc_long_is_64bit ? inputConvOfS64(desc, 0, type, dsChar)
+                    : inputConvOfS32(desc, 0, type, dsChar);
+            case "stdc_unsigned_long" -> stdc_long_is_64bit ? inputConvOfU64(desc, 0, type, dsChar)
+                    : inputConvOfU32(desc, 0, type, dsChar, false);
+            case "s64", "stdc_long_long", "off_t" -> inputConvOfS64(desc, 0, type, dsChar);
+            case "u64", "stdc_unsigned_long_long" -> inputConvOfU64(desc, 0, type, dsChar);
+            case "stdc_bool" -> inputConvOfBool(desc, 0, type, dsChar);
+            case "stdc_wchar_t" -> stdc_wchar_is_signed
+                    ? (stdc_wchar_is_32bit ? inputConvOfS32(desc, 0, type, dsChar) : inputConvOfS16(desc, 0, type, dsChar))
+                    : (stdc_wchar_is_32bit ? inputConvOfU32(desc, 0, type, dsChar, false)
+                            : inputConvOfU16(desc, 0, type, dsChar));
+            case "intptr", "ssize_t" -> cpu_is_64bit ? inputConvOfS64(desc, 0, type, dsChar)
+                    : inputConvOfS32(desc, 0, type, dsChar);
+            case "uintptr", "size_t" -> cpu_is_64bit ? inputConvOfU64(desc, 0, type, dsChar)
+                    : inputConvOfU32(desc, 0, type, dsChar, false);
+            case "f32" -> inputConvOfF32(desc, 0, type, dsChar);
+            case "f64" -> inputConvOfF64(desc, 0, type, dsChar);
+            case "ptr" -> type == String.class
+                    ? staticMethod(Bootstraps.class, "str2p", "(Ljava/lang/String;)Ljava/lang/foreign/MemorySegment;", false)
+                    : inputConvOfPtr(desc, 0, type);
+            case "void_" -> throw new IllegalArgumentException("void_ has no storage layout");
+            default -> throw new IllegalArgumentException("Unknown AsType: " + asType);
+        };
+    }
+
+    private static MethodHandle outputConvOfStorage(final MethodHandles.Lookup lookup, final AsType asType,
+            final Class<?> type) {
+        final String desc = storageDescOf(asType);
+        final char dsChar = type.descriptorString().charAt(0);
+        return switch (asType.name()) {
+            case "u8", "stdc_unsigned_char" -> outputConvOfU8Byte(lookup, desc, 0, type, dsChar);
+            case "stdc_char" -> stdc_char_is_signed ? outputConvOfS8(lookup, desc, 0, type, dsChar)
+                    : outputConvOfU8Byte(lookup, desc, 0, type, dsChar);
+            case "ptr" -> type == String.class
+                    ? staticMethod(Bootstraps.class, "p2str", "(Ljava/lang/foreign/MemorySegment;)Ljava/lang/String;", false)
+                    : outputConvOfPtr(desc, 0, type);
+            case "void_" -> throw new IllegalArgumentException("void_ has no storage layout");
+            default -> outputConvOf(lookup, desc, 0, type);
+        };
+    }
+
+    private static MethodHandle outputConvOfU8Byte(final MethodHandles.Lookup lookup, final String desc, final int offs,
+            final Class<?> type, final char dsChar) {
+        return switch (dsChar) {
+            case 'Z' -> staticMethod(Bootstraps.class, "b2z", "(B)Z", false);
+            case 'B' -> null;
+            case 'S' -> staticMethod(Bootstraps.class, "b2ubs", "(B)S", false);
+            case 'C' -> staticMethod(Bootstraps.class, "b2ubc", "(B)C", false);
+            case 'I' -> staticMethod(Bootstraps.class, "b2ub", "(B)I", false);
+            case 'J' -> staticMethod(Bootstraps.class, "b2ubl", "(B)J", false);
+            case 'D' -> staticMethod(Bootstraps.class, "b2ubd", "(B)D", false);
+            case 'F' -> staticMethod(Bootstraps.class, "b2ubf", "(B)F", false);
+            case 'L' -> {
+                if (NativeIntValued.class.isAssignableFrom(type)) {
+                    yield MethodHandles.filterReturnValue(
+                            staticMethod(Bootstraps.class, "b2ub", "(B)I", false),
+                            ofNativeValueHandle(lookup, type));
+                } else {
+                    throw invalidTypeForDescType(desc, offs, type);
+                }
+            }
+            default -> throw invalidTypeForDescType(desc, offs, type);
+        };
+    }
+
+    private static String storageDescOf(final AsType asType) {
+        return switch (asType.name()) {
+            case "stdc_char" -> "c";
+            case "stdc_signed_char" -> "sc";
+            case "stdc_unsigned_char" -> "uc";
+            case "stdc_short" -> "ss";
+            case "stdc_unsigned_short" -> "us";
+            case "stdc_int" -> "si";
+            case "stdc_unsigned_int" -> "ui";
+            case "stdc_long" -> "sl";
+            case "stdc_unsigned_long" -> "ul";
+            case "stdc_long_long", "s64", "off_t" -> "sJ";
+            case "stdc_unsigned_long_long", "u64" -> "uJ";
+            case "stdc_bool" -> "Z";
+            case "stdc_wchar_t" -> "w";
+            case "s8" -> "sB";
+            case "s16" -> "sS";
+            case "s32" -> "sI";
+            case "u8" -> "uB";
+            case "u16" -> "uS";
+            case "u32" -> "uI";
+            case "f32" -> "F";
+            case "f64" -> "D";
+            case "intptr", "ssize_t" -> "s*";
+            case "uintptr", "size_t" -> "u*";
+            case "ptr" -> "*";
+            case "void_" -> "V";
+            default -> throw new IllegalArgumentException("Unknown AsType: " + asType);
+        };
+    }
+
     private static void throwLinkError(String name) {
         throw new UnsatisfiedLinkError("Cannot link to unknown function `" + name + "`");
+    }
+
+    @SuppressWarnings("unused")
+    private static Object throwUnsupported(String message) {
+        throw new UnsupportedOperationException(message);
+    }
+
+    private static MethodHandle throwUnsupportedHandle(String message, MethodType type) {
+        MethodHandle mh = MethodHandles.insertArguments(doThrowUnsupported, 0, message)
+                .asType(MethodType.methodType(type.returnType()));
+        return MethodHandles.dropArguments(mh, 0, type.parameterList());
     }
 
     static Error toError(final ReflectiveOperationException ex) {
@@ -2644,11 +3391,14 @@ public final class Bootstraps {
     }
 
     private static final MethodHandle doThrow;
+    private static final MethodHandle doThrowUnsupported;
 
     static {
         MethodHandles.Lookup lookup = lookup();
         try {
             doThrow = lookup.findStatic(Bootstraps.class, "throwLinkError", MethodType.methodType(void.class, String.class));
+            doThrowUnsupported = lookup.findStatic(Bootstraps.class, "throwUnsupported",
+                    MethodType.methodType(Object.class, String.class));
         } catch (NoSuchMethodException | IllegalAccessException e) {
             throw toError(e);
         }

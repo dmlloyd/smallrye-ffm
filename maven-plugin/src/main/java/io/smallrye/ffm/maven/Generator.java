@@ -18,11 +18,13 @@ import java.lang.classfile.Label;
 import java.lang.classfile.MethodElement;
 import java.lang.classfile.MethodModel;
 import java.lang.classfile.Opcode;
+import java.lang.classfile.TypeAnnotation;
 import java.lang.classfile.TypeKind;
 import java.lang.classfile.attribute.CodeAttribute;
 import java.lang.classfile.attribute.MethodParameterInfo;
 import java.lang.classfile.attribute.RuntimeInvisibleAnnotationsAttribute;
 import java.lang.classfile.attribute.RuntimeInvisibleParameterAnnotationsAttribute;
+import java.lang.classfile.attribute.RuntimeInvisibleTypeAnnotationsAttribute;
 import java.lang.classfile.instruction.InvokeInstruction;
 import java.lang.constant.ClassDesc;
 import java.lang.constant.DirectMethodHandleDesc;
@@ -187,6 +189,22 @@ public final class Generator {
         String name = mm.methodName().stringValue();
         ClassDesc returnType = mm.methodTypeSymbol().returnType();
         String retAsType = returnType.descriptorString().equals("V") ? "void_" : defaultAsType(returnType);
+        boolean hasTypeUseRetAs = false;
+        Optional<RuntimeInvisibleTypeAnnotationsAttribute> rita = mm
+                .findAttribute(Attributes.runtimeInvisibleTypeAnnotations());
+        if (rita.isPresent()) {
+            for (TypeAnnotation ta : rita.get().annotations()) {
+                if (ta.targetInfo().targetType() == TypeAnnotation.TargetType.METHOD_RETURN
+                        && isLeafTypePath(ta.targetPath())
+                        && ta.annotation().className().stringValue().equals("Lio/smallrye/ffm/As;")) {
+                    String asName = readAsEnumName(ta.annotation());
+                    if (asName != null) {
+                        retAsType = asName;
+                        hasTypeUseRetAs = true;
+                    }
+                }
+            }
+        }
         if (ria.isPresent()) {
             List<Annotation> annotations = ria.get().annotations();
             for (Annotation annotation : annotations) {
@@ -229,14 +247,10 @@ public final class Generator {
                         }
                     }
                     case "Lio/smallrye/ffm/As;" -> {
-                        for (AnnotationElement element : annotation.elements()) {
-                            AnnotationValue value = element.value();
-                            switch (element.name().stringValue()) {
-                                case "value" -> {
-                                    if (value instanceof AnnotationValue.OfEnum oe) {
-                                        retAsType = oe.constantName().stringValue();
-                                    }
-                                }
+                        if (!hasTypeUseRetAs) {
+                            String asName = readAsEnumName(annotation);
+                            if (asName != null) {
+                                retAsType = asName;
                             }
                         }
                     }
@@ -278,6 +292,30 @@ public final class Generator {
                     + ": non-void return type " + typeName(returnType) + " cannot be annotated with @As(void_)");
         }
 
+        String[] paramTypeUseAs = new String[paramCnt];
+        if (rita.isPresent()) {
+            for (TypeAnnotation ta : rita.get().annotations()) {
+                if (ta.targetInfo() instanceof TypeAnnotation.FormalParameterTarget fpt
+                        && isLeafTypePath(ta.targetPath())
+                        && ta.annotation().className().stringValue().equals("Lio/smallrye/ffm/As;")) {
+                    int idx = fpt.formalParameterIndex();
+                    if (idx >= 0 && idx < paramCnt) {
+                        if (dispatch && idx == 0) {
+                            throw firstDispatchArgViolation();
+                        }
+                        String asName = readAsEnumName(ta.annotation());
+                        if (asName != null) {
+                            if (asName.equals("void_")) {
+                                throw new IllegalArgumentException(
+                                        parameterName(cm, mm, idx) + " cannot be annotated with @As(void_)");
+                            }
+                            paramTypeUseAs[idx] = asName;
+                        }
+                    }
+                }
+            }
+        }
+
         List<List<Annotation>> paListList = mm
                 .findAttribute(Attributes.runtimeInvisibleParameterAnnotations())
                 .map(RuntimeInvisibleParameterAnnotationsAttribute::parameterAnnotations)
@@ -307,7 +345,7 @@ public final class Generator {
             List<Annotation> annotations = i < annOffs ? List.of() : paListList.get(i - annOffs);
             boolean in = false, out = false, zeroed = true;
             String charset = null;
-            String asType = defaultAsType(mtd.parameterType(i));
+            String asType = paramTypeUseAs[i] != null ? paramTypeUseAs[i] : defaultAsType(mtd.parameterType(i));
             // first check annotations
             for (Annotation annotation : annotations) {
                 switch (annotation.className().stringValue()) {
@@ -315,19 +353,15 @@ public final class Generator {
                         if (dispatch && i == 0) {
                             throw firstDispatchArgViolation();
                         }
-                        // explicit type
-                        loop: for (AnnotationElement element : annotation.elements()) {
-                            AnnotationValue value = element.value();
-                            switch (element.name().stringValue()) {
-                                case "value" -> {
-                                    if (value instanceof AnnotationValue.OfEnum oe) {
-                                        asType = oe.constantName().stringValue();
-                                        if (asType.equals("void_")) {
-                                            throw new IllegalArgumentException(
-                                                    parameterName(cm, mm, i) + " cannot be annotated with @As(void_)");
-                                        }
-                                    }
-                                    break loop;
+                        if (paramTypeUseAs[i] == null) {
+                            warnings.accept(parameterName(cm, mm, i)
+                                    + ": @As on PARAMETER is deprecated; recompile with current smallrye-ffm");
+                            String asName = readAsEnumName(annotation);
+                            if (asName != null) {
+                                asType = asName;
+                                if (asType.equals("void_")) {
+                                    throw new IllegalArgumentException(
+                                            parameterName(cm, mm, i) + " cannot be annotated with @As(void_)");
                                 }
                             }
                         }
@@ -589,6 +623,25 @@ public final class Generator {
             });
         });
         return true;
+    }
+
+    private static boolean isLeafTypePath(final List<TypeAnnotation.TypePathComponent> path) {
+        for (TypeAnnotation.TypePathComponent comp : path) {
+            if (comp.typePathKind() != TypeAnnotation.TypePathComponent.Kind.INNER_TYPE) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static String readAsEnumName(final Annotation annotation) {
+        for (AnnotationElement element : annotation.elements()) {
+            if (element.name().stringValue().equals("value")
+                    && element.value() instanceof AnnotationValue.OfEnum oe) {
+                return oe.constantName().stringValue();
+            }
+        }
+        return null;
     }
 
     private static List<String> readLibAnnotation(final Annotation annotation) {
