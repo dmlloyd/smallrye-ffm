@@ -3,6 +3,8 @@ package io.smallrye.ffm.test;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.jupiter.api.Assumptions.*;
 
+import java.lang.foreign.Arena;
+import java.lang.foreign.Linker;
 import java.lang.foreign.MemorySegment;
 import java.nio.file.Path;
 import java.util.regex.Matcher;
@@ -14,6 +16,7 @@ import org.junit.jupiter.api.Test;
 import io.smallrye.common.os.OS;
 import io.smallrye.common.process.ProcessBuilder;
 import io.smallrye.common.process.ProcessUtil;
+import io.smallrye.ffm.Capture;
 import io.smallrye.ffm.Errno;
 import io.smallrye.ffm.ErrnoConsumer;
 import io.smallrye.ffm.Link;
@@ -68,6 +71,25 @@ public final class ErrnoTests {
 
     @Link
     private static native double strtod(String strVal, @Out MemorySegment endPtr, ErrnoConsumer errnoConsumer);
+
+    @Link(name = "strtod")
+    private static native double strtodCapture(String strVal, @Out MemorySegment endPtr,
+            @Capture(errno = true) MemorySegment capture);
+
+    @Test
+    public void testFromCallState() {
+        assumeTrue(ErrnoTests.class.getModule().isNativeAccessEnabled());
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment capture = arena.allocate(Linker.Option.captureStateLayout());
+            double result = strtodCapture("1234.0", MemorySegment.NULL, capture);
+            assertEquals(1234.0, result);
+            assertEquals(Errno.SUCCESS, Errno.fromCallState(capture));
+
+            result = strtodCapture("1.18973e+4932", MemorySegment.NULL, capture);
+            assertTrue(Double.isInfinite(result));
+            assertEquals(Errno.ERANGE, Errno.fromCallState(capture));
+        }
+    }
 
     @Test
     public void matchErrnoValues() {

@@ -917,7 +917,7 @@ public enum Errno implements NativeIntValued {
      * @param segment the captured call state buffer (must not be {@code null})
      */
     public static Errno fromCallState(MemorySegment segment) {
-        return ofNativeValue((int) errnoHandle.get(segment));
+        return ofNativeValue((int) errnoHandle.get(segment, 0L));
     }
 
     /**
