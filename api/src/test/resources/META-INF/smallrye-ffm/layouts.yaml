@@ -1,0 +1,12 @@
+structs:
+  io.smallrye.ffm.test.StructBasicTest$ExtBox:
+    rules:
+      - os: '*'
+        size: 24
+        members:
+          a: { offset: 0, as: s32 }
+          b: { offset: 16, as: s64 }
+  io.smallrye.ffm.test.StructBasicTest$HostUnsupported:
+    rules:
+      - os: '*'
+        unsupported: true

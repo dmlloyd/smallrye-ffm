@@ -206,6 +206,9 @@ public final class Bootstraps {
         long offset = 0L;
         long maxAlign = 1L;
         for (MemoryLayout element : elements) {
+            if (element == null) {
+                return null;
+            }
             long align = element.byteAlignment();
             if (align > maxAlign) {
                 maxAlign = align;
@@ -248,6 +251,9 @@ public final class Bootstraps {
         long maxSize = 0L;
         long maxAlign = 1L;
         for (MemoryLayout element : elements) {
+            if (element == null) {
+                return null;
+            }
             if (element.byteSize() > maxSize) {
                 maxSize = element.byteSize();
             }
@@ -264,6 +270,125 @@ public final class Bootstraps {
             all[elements.length] = MemoryLayout.paddingLayout(paddedSize);
         } else {
             all = elements;
+        }
+        UnionLayout base = MemoryLayout.unionLayout(all);
+        if (name != null && !name.isEmpty() && !name.equals("_")) {
+            base = base.withName(name);
+        }
+        return base;
+    }
+
+    /**
+     * Dynamic constant bootstrap that builds an external {@link StructLayout} from sorted
+     * {@code (long offset, MemoryLayout member)} pairs, inserting exact padding gaps at runtime.
+     *
+     * @param lookup the caller lookup, provided by the JVM (must not be {@code null})
+     * @param name the layout name, or {@code _} for no name
+     * @param type {@code StructLayout.class} (must not be {@code null})
+     * @param explicitSize explicit total struct byte size, or {@code <= 0} to derive from members and alignment
+     * @param explicitAlign explicit minimum struct byte alignment, or {@code <= 0} to derive from members
+     * @param offsetAndMembers alternating {@link Long} byte offsets and {@link MemoryLayout} members
+     * @return the constructed {@link StructLayout}, or {@code null} if any embedded member layout is {@code null}
+     */
+    public static StructLayout externalStructLayout(MethodHandles.Lookup lookup, String name, Class<StructLayout> type,
+            long explicitSize, long explicitAlign, Object... offsetAndMembers) {
+        if (type != StructLayout.class) {
+            throw wrongType();
+        }
+        if ((offsetAndMembers.length & 1) != 0) {
+            throw new IllegalArgumentException("Expected alternating (offset, layout) pairs");
+        }
+        List<MemoryLayout> elements = new ArrayList<>(offsetAndMembers.length + 1);
+        long cursor = 0L;
+        long maxAlign = explicitAlign > 0L ? explicitAlign : 1L;
+        for (int i = 0; i < offsetAndMembers.length; i += 2) {
+            long offset = ((Number) offsetAndMembers[i]).longValue();
+            MemoryLayout member = (MemoryLayout) offsetAndMembers[i + 1];
+            if (member == null) {
+                return null;
+            }
+            if (member.byteAlignment() > maxAlign) {
+                maxAlign = member.byteAlignment();
+            }
+            if (offset > cursor) {
+                elements.add(MemoryLayout.paddingLayout(offset - cursor));
+                cursor = offset;
+            } else if (offset < cursor) {
+                throw new IllegalArgumentException(
+                        "Overlapping member at offset " + offset + " (cursor already at " + cursor + ")");
+            }
+            elements.add(member);
+            cursor += member.byteSize();
+        }
+        if (explicitSize > 0L) {
+            if (explicitSize < cursor) {
+                throw new IllegalArgumentException(
+                        "Explicit struct size " + explicitSize + " is smaller than member end " + cursor);
+            }
+            if (explicitSize > cursor) {
+                elements.add(MemoryLayout.paddingLayout(explicitSize - cursor));
+            }
+        } else {
+            long tailRem = cursor % maxAlign;
+            if (tailRem != 0L) {
+                elements.add(MemoryLayout.paddingLayout(maxAlign - tailRem));
+            }
+        }
+        StructLayout base = MemoryLayout.structLayout(elements.toArray(MemoryLayout[]::new));
+        if (name != null && !name.isEmpty() && !name.equals("_")) {
+            base = base.withName(name);
+        }
+        return base;
+    }
+
+    /**
+     * Dynamic constant bootstrap that builds an external {@link UnionLayout} from the given member layouts
+     * and optional explicit size and alignment.
+     *
+     * @param lookup the caller lookup, provided by the JVM (must not be {@code null})
+     * @param name the layout name, or {@code _} for no name
+     * @param type {@code UnionLayout.class} (must not be {@code null})
+     * @param explicitSize explicit total union byte size, or {@code <= 0} to derive from members and alignment
+     * @param explicitAlign explicit minimum union byte alignment, or {@code <= 0} to derive from members
+     * @param members the union member layouts (must not be {@code null})
+     * @return the constructed {@link UnionLayout}, or {@code null} if any embedded member layout is {@code null}
+     */
+    public static UnionLayout externalUnionLayout(MethodHandles.Lookup lookup, String name, Class<UnionLayout> type,
+            long explicitSize, long explicitAlign, MemoryLayout... members) {
+        if (type != UnionLayout.class) {
+            throw wrongType();
+        }
+        long maxSize = 0L;
+        long maxAlign = explicitAlign > 0L ? explicitAlign : 1L;
+        for (MemoryLayout m : members) {
+            if (m == null) {
+                return null;
+            }
+            if (m.byteSize() > maxSize) {
+                maxSize = m.byteSize();
+            }
+            if (m.byteAlignment() > maxAlign) {
+                maxAlign = m.byteAlignment();
+            }
+        }
+        long targetSize;
+        if (explicitSize > 0L) {
+            if (explicitSize < maxSize) {
+                throw new IllegalArgumentException(
+                        "Explicit union size " + explicitSize + " is smaller than largest member " + maxSize);
+            }
+            targetSize = explicitSize;
+        } else {
+            long rem = maxSize % maxAlign;
+            targetSize = rem == 0L ? maxSize : maxSize + (maxAlign - rem);
+        }
+        MemoryLayout[] all;
+        if (targetSize > maxSize) {
+            all = new MemoryLayout[members.length + 1];
+            System.arraycopy(members, 0, all, 0, members.length);
+            all[members.length] = MemoryLayout.paddingLayout(targetSize);
+        } else {
+            all = members;
         }
         UnionLayout base = MemoryLayout.unionLayout(all);
         if (name != null && !name.isEmpty() && !name.equals("_")) {
@@ -3183,8 +3308,71 @@ public final class Bootstraps {
     }
 
     /**
+     * Read a struct pointer at element index {@code index} from a pointer array segment and reinterpret it
+     * to {@code targetLayout.byteSize()}, returning {@link MemorySegment#NULL} if the stored address is zero.
+     *
+     * @param arraySegment the backing pointer array segment (must not be {@code null})
+     * @param index the zero-based element index
+     * @param targetLayout the target structure or union layout (must not be {@code null})
+     * @return the reinterpreted target segment, or {@link MemorySegment#NULL} if the pointer is {@code NULL}
+     */
+    public static MemorySegment readStructPtrAtIndex(MemorySegment arraySegment, long index, MemoryLayout targetLayout) {
+        MemorySegment ptr = arraySegment.getAtIndex(ValueLayout.ADDRESS, index);
+        return reinterpretStruct(ptr, targetLayout);
+    }
+
+    /**
+     * Copy a by-value structure or union from {@code src} into {@code dest} starting at byte offset {@code destOffset}.
+     *
+     * @param dest the destination segment (must not be {@code null})
+     * @param destOffset the byte offset in {@code dest}
+     * @param src the source structure or union segment (must not be {@code null})
+     * @param layout the structure or union layout defining the byte size to copy (must not be {@code null})
+     */
+    public static void copyStruct(MemorySegment dest, long destOffset, MemorySegment src, MemoryLayout layout) {
+        Assert.checkNotNullParam("dest", dest);
+        Assert.checkNotNullParam("src", src);
+        Assert.checkNotNullParam("layout", layout);
+        MemorySegment.copy(src, 0L, dest, destOffset, layout.byteSize());
+    }
+
+    /**
+     * Return {@link MemorySegment#NULL} when {@code segment} is {@code null}, otherwise {@code segment}.
+     *
+     * @param segment the candidate segment (may be {@code null})
+     * @return a non-null {@link MemorySegment}
+     */
+    public static MemorySegment orNullSegment(MemorySegment segment) {
+        return segment == null ? MemorySegment.NULL : segment;
+    }
+
+    /**
+     * Determine whether a structure or native array backing segment represents C {@code NULL}
+     * (either Java {@code null} or address {@code 0L}).
+     *
+     * @param segment the candidate segment (may be {@code null})
+     * @return {@code true} if {@code segment} is {@code null} or has address {@code 0L}
+     */
+    public static boolean isNullSegment(MemorySegment segment) {
+        return segment == null || segment.address() == 0L;
+    }
+
+    /**
+     * Compare two structure or native array backing segments by native address, treating {@code null} and
+     * {@link MemorySegment#NULL} identically as address {@code 0L}.
+     *
+     * @param a the first segment (may be {@code null})
+     * @param b the second segment (may be {@code null})
+     * @return {@code true} if both segments represent the same native address
+     */
+    public static boolean sameAddress(MemorySegment a, MemorySegment b) {
+        return (a == null ? 0L : a.address()) == (b == null ? 0L : b.address());
+    }
+
+    /**
      * Reinterpret a returned or loaded struct pointer {@link MemorySegment} to {@code targetLayout.byteSize()}
-     * if non-null, returning {@link MemorySegment#NULL} if the pointer is {@code null} or its address is zero.
+     * if it currently has zero byte size, returning {@link MemorySegment#NULL} if the pointer is {@code null}
+     * or its address is zero.
      *
      * @param ptr the pointer segment (may be {@code null})
      * @param targetLayout the target layout (must not be {@code null})
@@ -3194,7 +3382,101 @@ public final class Bootstraps {
         if (ptr == null || ptr.address() == 0L) {
             return MemorySegment.NULL;
         }
-        return ptr.reinterpret(targetLayout.byteSize());
+        return ptr.byteSize() == 0L ? ptr.reinterpret(targetLayout.byteSize()) : ptr;
+    }
+
+    /**
+     * Reinterpret an unsized native array pointer {@link MemorySegment} so elements can be indexed,
+     * returning {@link MemorySegment#NULL} if {@code ptr} is {@code null} or has address zero.
+     *
+     * @param ptr the pointer segment (may be {@code null})
+     * @return the indexable segment, or {@link MemorySegment#NULL} if {@code ptr} is null/zero
+     */
+    public static MemorySegment reinterpretArray(MemorySegment ptr) {
+        if (ptr == null || ptr.address() == 0L) {
+            return MemorySegment.NULL;
+        }
+        return ptr.byteSize() == 0L ? ptr.reinterpret(Long.MAX_VALUE) : ptr;
+    }
+
+    /**
+     * Read a pointer-to-array field at {@code offset} inside {@code segment} and make it indexable,
+     * returning {@link MemorySegment#NULL} if the stored address is zero.
+     *
+     * @param segment the enclosing segment (must not be {@code null})
+     * @param offset the byte offset of the pointer field
+     * @return the indexable array segment, or {@link MemorySegment#NULL} if the pointer is {@code NULL}
+     */
+    public static MemorySegment readArrayPtr(MemorySegment segment, long offset) {
+        return reinterpretArray(segment.get(ValueLayout.ADDRESS, offset));
+    }
+
+    /**
+     * Read a pointer-to-array element at {@code index} inside a pointer array segment and make it indexable,
+     * returning {@link MemorySegment#NULL} if the stored address is zero.
+     *
+     * @param arraySegment the enclosing pointer array segment (must not be {@code null})
+     * @param index the zero-based element index
+     * @return the indexable array segment, or {@link MemorySegment#NULL} if the pointer is {@code NULL}
+     */
+    public static MemorySegment readArrayPtrAtIndex(MemorySegment arraySegment, long index) {
+        return reinterpretArray(arraySegment.getAtIndex(ValueLayout.ADDRESS, index));
+    }
+
+    /**
+     * Slice an embedded by-value structure or union member from {@code segment}.
+     *
+     * @param segment the enclosing segment (must not be {@code null})
+     * @param offset the byte offset of the member
+     * @param targetLayout the member layout (must not be {@code null})
+     * @return the sliced member segment (not {@code null})
+     */
+    public static MemorySegment sliceStruct(MemorySegment segment, long offset, MemoryLayout targetLayout) {
+        return segment.asSlice(offset, targetLayout.byteSize());
+    }
+
+    /**
+     * Slice an inline array member from {@code segment}.
+     *
+     * @param segment the enclosing segment (must not be {@code null})
+     * @param offset the byte offset of the inline array
+     * @param elementLayout the leaf element layout (must not be {@code null})
+     * @param totalElements the total number of leaf elements across all inline dimensions
+     * @return the sliced array segment (not {@code null})
+     */
+    public static MemorySegment sliceArray(MemorySegment segment, long offset, MemoryLayout elementLayout, long totalElements) {
+        return segment.asSlice(offset, elementLayout.byteSize() * totalElements);
+    }
+
+    /**
+     * Slice a contiguous element or sub-array at {@code index} from a native array segment.
+     *
+     * @param arraySegment the backing native array segment (must not be {@code null})
+     * @param index the zero-based element/sub-array index
+     * @param elementLayout the leaf element layout (must not be {@code null})
+     * @param strideCount the number of leaf elements per index step ({@code 1} for a 1D struct array)
+     * @return the sliced element or sub-array segment (not {@code null})
+     */
+    public static MemorySegment sliceArrayElement(MemorySegment arraySegment, long index, MemoryLayout elementLayout,
+            long strideCount) {
+        long strideBytes = elementLayout.byteSize() * strideCount;
+        return arraySegment.asSlice(index * strideBytes, strideBytes);
+    }
+
+    /**
+     * Copy a by-value structure or union into element {@code index} of a contiguous struct/union array segment.
+     *
+     * @param arraySegment the destination array segment (must not be {@code null})
+     * @param index the zero-based element index
+     * @param src the source structure or union segment (must not be {@code null})
+     * @param layout the structure or union layout (must not be {@code null})
+     */
+    public static void copyStructAtIndex(MemorySegment arraySegment, long index, MemorySegment src, MemoryLayout layout) {
+        Assert.checkNotNullParam("arraySegment", arraySegment);
+        Assert.checkNotNullParam("src", src);
+        Assert.checkNotNullParam("layout", layout);
+        long size = layout.byteSize();
+        MemorySegment.copy(src, 0L, arraySegment, index * size, size);
     }
 
     /**
@@ -3283,9 +3565,17 @@ public final class Bootstraps {
                     : inputConvOfU32(desc, 0, type, dsChar, false);
             case "f32" -> inputConvOfF32(desc, 0, type, dsChar);
             case "f64" -> inputConvOfF64(desc, 0, type, dsChar);
-            case "ptr" -> type == String.class
-                    ? staticMethod(Bootstraps.class, "str2p", "(Ljava/lang/String;)Ljava/lang/foreign/MemorySegment;", false)
-                    : inputConvOfPtr(desc, 0, type);
+            case "ptr" -> {
+                if (type == String.class) {
+                    yield staticMethod(Bootstraps.class, "str2p", "(Ljava/lang/String;)Ljava/lang/foreign/MemorySegment;",
+                            false);
+                } else if (type == MemorySegment.class) {
+                    yield staticMethod(Bootstraps.class, "orNullSegment",
+                            "(Ljava/lang/foreign/MemorySegment;)Ljava/lang/foreign/MemorySegment;", false);
+                } else {
+                    yield inputConvOfPtr(desc, 0, type);
+                }
+            }
             case "void_" -> throw new IllegalArgumentException("void_ has no storage layout");
             default -> throw new IllegalArgumentException("Unknown AsType: " + asType);
         };

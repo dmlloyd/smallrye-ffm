@@ -14,6 +14,7 @@ import java.lang.classfile.ClassModel;
 import java.lang.classfile.CodeBuilder;
 import java.lang.classfile.CodeElement;
 import java.lang.classfile.CodeModel;
+import java.lang.classfile.Instruction;
 import java.lang.classfile.Label;
 import java.lang.classfile.MethodElement;
 import java.lang.classfile.MethodModel;
@@ -25,7 +26,11 @@ import java.lang.classfile.attribute.MethodParameterInfo;
 import java.lang.classfile.attribute.RuntimeInvisibleAnnotationsAttribute;
 import java.lang.classfile.attribute.RuntimeInvisibleParameterAnnotationsAttribute;
 import java.lang.classfile.attribute.RuntimeInvisibleTypeAnnotationsAttribute;
+import java.lang.classfile.instruction.ConstantInstruction;
 import java.lang.classfile.instruction.InvokeInstruction;
+import java.lang.classfile.instruction.NewObjectInstruction;
+import java.lang.classfile.instruction.StackInstruction;
+import java.lang.classfile.instruction.ThrowInstruction;
 import java.lang.constant.ClassDesc;
 import java.lang.constant.DirectMethodHandleDesc;
 import java.lang.constant.DynamicCallSiteDesc;
@@ -84,6 +89,96 @@ public final class Generator {
             zb.with(ce);
             return false;
         }
+    }
+
+    /**
+     * Process a single class element with full {@code SimpleIR}, struct registry, and classpath context.
+     *
+     * @param zb the class builder (must not be {@code null})
+     * @param cm the class model (must not be {@code null})
+     * @param ce the class element (must not be {@code null})
+     * @param ir the {@code SimpleIR} session (must not be {@code null})
+     * @param registry the validated struct/union registry (must not be {@code null})
+     * @param index the classpath index (must not be {@code null})
+     * @param warnings the receiver of warning messages (must not be {@code null})
+     * @return {@code true} if the element was transformed, or {@code false} if it was copied unchanged
+     */
+    static boolean processElement(final ClassBuilder zb, final ClassModel cm, final ClassElement ce,
+            final SimpleIR ir, final StructRegistry registry, final ClassPathIndex index,
+            final Consumer<String> warnings) {
+        if (ce instanceof MethodModel mm
+                && (processMethodForConstants(mm, zb)
+                        || StructLowering.processMethod(mm, ClassPathIndex.binaryName(cm.thisClass().asSymbol()),
+                                zb, ir, registry, index)
+                        || processNativeMethod(mm, cm, zb, warnings))) {
+            return true;
+        } else {
+            zb.with(ce);
+            return false;
+        }
+    }
+
+    /**
+     * Transform a {@code @Struct} or {@code @Union} class element by poisoning all {@code <init>}
+     * constructors so direct instantiation fails with {@link UnsupportedOperationException}, while
+     * preserving the class, fields, and annotations in the output JAR.
+     *
+     * @param zb the class builder (must not be {@code null})
+     * @param cm the class model (must not be {@code null})
+     * @param ce the class element (must not be {@code null})
+     * @return {@code true} if the element was modified, or {@code false} otherwise
+     */
+    static boolean processStructElement(final ClassBuilder zb, final ClassModel cm, final ClassElement ce) {
+        if (ce instanceof MethodModel mm && mm.methodName().equalsString("<init>")) {
+            if (isAlreadyPoisonedInit(mm)) {
+                zb.with(ce);
+                return false;
+            }
+            String binaryName = ClassPathIndex.binaryName(cm.thisClass().asSymbol());
+            String message = "Cannot instantiate @Struct/@Union class " + binaryName
+                    + "; use FFM.allocate(...) or FFM.as(...)";
+            zb.withMethod(mm.methodName(), mm.methodType(), mm.flags().flagsMask(), mb -> {
+                for (MethodElement me : mm.elementList()) {
+                    if (me instanceof CodeAttribute) {
+                        mb.withCode(cb -> {
+                            cb.new_(CD_UnsupportedOperationException);
+                            cb.dup();
+                            cb.ldc(message);
+                            cb.invokespecial(CD_UnsupportedOperationException, "<init>",
+                                    MethodTypeDesc.of(CD_void, CD_String));
+                            cb.athrow();
+                        });
+                    } else {
+                        mb.with(me);
+                    }
+                }
+            });
+            return true;
+        }
+        zb.with(ce);
+        return false;
+    }
+
+    private static boolean isAlreadyPoisonedInit(MethodModel mm) {
+        if (mm.code().isEmpty()) {
+            return false;
+        }
+        List<Instruction> insns = new ArrayList<>();
+        for (CodeElement el : mm.code().get()) {
+            if (el instanceof Instruction ins) {
+                insns.add(ins);
+            }
+        }
+        return insns.size() == 5
+                && insns.get(0) instanceof NewObjectInstruction noi
+                && noi.className().asSymbol().equals(CD_UnsupportedOperationException)
+                && insns.get(1) instanceof StackInstruction si
+                && si.opcode() == Opcode.DUP
+                && insns.get(2) instanceof ConstantInstruction.LoadConstantInstruction
+                && insns.get(3) instanceof InvokeInstruction ii
+                && ii.opcode() == Opcode.INVOKESPECIAL
+                && ii.owner().asSymbol().equals(CD_UnsupportedOperationException)
+                && insns.get(4) instanceof ThrowInstruction;
     }
 
     private static boolean processMethodForConstants(MethodModel mm, ClassBuilder zb) {
@@ -795,6 +890,8 @@ public final class Generator {
         };
     }
 
+    private static final ClassDesc CD_UnsupportedOperationException = ClassDesc
+            .of(UnsupportedOperationException.class.getName());
     private static final ClassDesc CD_Arena = ClassDesc.of(Arena.class.getName());
     private static final ClassDesc CD_Bootstraps = ClassDesc.of("io.smallrye.ffm.Bootstraps");
     private static final ClassDesc CD_Charset = ClassDesc.of(Charset.class.getName());
@@ -821,7 +918,7 @@ public final class Generator {
     private static final ClassDesc CD_MemorySegmentArray = CD_MemorySegment.arrayType();
     private static final ClassDesc CD_WSALastErrorConsumer = ClassDesc.of("io.smallrye.ffm.WSALastErrorConsumer");
 
-    private static final DirectMethodHandleDesc CD_Bootstraps_autoArena = ofConstantBootstrap(
+    static final DirectMethodHandleDesc CD_Bootstraps_autoArena = ofConstantBootstrap(
             CD_Bootstraps,
             "autoArena",
             CD_Arena);

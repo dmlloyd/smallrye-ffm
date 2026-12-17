@@ -17,6 +17,7 @@ import java.lang.invoke.CallSite;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodType;
 import java.lang.invoke.WrongMethodTypeException;
+import java.lang.reflect.InvocationTargetException;
 import java.nio.charset.StandardCharsets;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
@@ -316,10 +317,12 @@ public final class BootstrapsTest {
             assertEquals(200, (int) arrGetU8.invokeExact(arr, 2L));
         }
 
-        assertThrows(UnsupportedOperationException.class, () -> {
-            Object ignored = FFM.allocate();
-        });
-        assertThrows(UnsupportedOperationException.class, () -> FFM.allocateInts(4L));
+        InvocationTargetException ite1 = assertThrows(InvocationTargetException.class,
+                () -> FFM.class.getDeclaredMethod("allocate").invoke(null));
+        assertInstanceOf(UnsupportedOperationException.class, ite1.getCause());
+        InvocationTargetException ite2 = assertThrows(InvocationTargetException.class,
+                () -> FFM.class.getDeclaredMethod("allocateInts", long.class).invoke(null, 4L));
+        assertInstanceOf(UnsupportedOperationException.class, ite2.getCause());
     }
 
     @Test
