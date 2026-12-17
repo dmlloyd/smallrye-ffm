@@ -740,9 +740,28 @@ public final class Bootstraps {
                         handle = MethodHandles.filterReturnValue(handle, returnConv);
                     }
                     if (fillErrno && captureErrno) {
-                        // special case: add errno-resetting hook if needed
-                        handle = MethodHandles.collectArguments(handle, 1, staticMethod(Bootstraps.class, "fillErrno",
-                                "(Ljava/lang/foreign/MemorySegment;)Ljava/lang/foreign/MemorySegment;", false));
+                        // special case: add errno-resetting hook via caller's lookup so io.smallrye.ffm needs no native access
+                        MethodHandle rawErrnoFn;
+                        MethodHandle reinterpret4;
+                        try {
+                            rawErrnoFn = ((MethodHandle) linkDowncallHandle.invokeExact(Linker.nativeLinker(),
+                                    FunctionDescriptor.of(ValueLayout.ADDRESS), CRITICAL_FALSE_OPTIONS)).bindTo(errnoSym);
+                            reinterpret4 = MethodHandles.insertArguments(
+                                    lookup.findVirtual(MemorySegment.class, "reinterpret",
+                                            MethodType.methodType(MemorySegment.class, long.class)),
+                                    1, 4L);
+                        } catch (NoSuchMethodException | IllegalAccessException e) {
+                            throw toError(e);
+                        } catch (RuntimeException | Error e) {
+                            throw e;
+                        } catch (Throwable e) {
+                            throw new UndeclaredThrowableException(e);
+                        }
+                        MethodHandle errnoPtr = MethodHandles.filterReturnValue(rawErrnoFn, reinterpret4);
+                        MethodHandle fill = MethodHandles.insertArguments(staticMethod(Bootstraps.class, "fillErrno",
+                                "(Ljava/lang/foreign/MemorySegment;Ljava/lang/invoke/MethodHandle;)Ljava/lang/foreign/MemorySegment;",
+                                false), 1, errnoPtr);
+                        handle = MethodHandles.collectArguments(handle, 1, fill);
                     }
                     if (type.returnType() == void.class && handle.type().returnType() != void.class) {
                         // discard native return value when Java method is declared void
@@ -2536,31 +2555,34 @@ public final class Bootstraps {
     }
 
     private static final boolean fillErrno;
-    private static final MethodHandle errnoHandle;
+    private static final MemorySegment errnoSym;
+    private static final Linker.Option[] CRITICAL_FALSE_OPTIONS = { Linker.Option.critical(false) };
 
     static {
-        fillErrno = Runtime.version().feature() == 25;
+        fillErrno = switch (Runtime.version().feature()) {
+            case 25, 26 -> true;
+            default -> false;
+        };
         if (fillErrno) {
             // ref: https://bugs.openjdk.org/browse/JDK-8378559
-            Linker linker = Linker.nativeLinker();
-            errnoHandle = linker.downcallHandle(linker.defaultLookup().findOrThrow(switch (OS.current()) {
+            errnoSym = Linker.nativeLinker().defaultLookup().findOrThrow(switch (OS.current()) {
                 case WINDOWS, Z -> "_errno";
                 case LINUX -> "__errno_location";
                 case MAC -> "__error";
                 case AIX -> "_Errno";
                 case SOLARIS -> "___errno";
                 default -> throw new UnsupportedOperationException("Cannot resolve errno function on current OS");
-            }), FunctionDescriptor.of(ValueLayout.ADDRESS), Linker.Option.critical(false));
+            });
         } else {
-            errnoHandle = null;
+            errnoSym = null;
         }
     }
 
     private static final VarHandle errnoGroupHandle = callStateHandle(lookup(), "errno", VarHandle.class);
 
     @SuppressWarnings("unused")
-    private static MemorySegment fillErrno(MemorySegment capture) throws Throwable {
-        ((MemorySegment) errnoHandle.invokeExact()).reinterpret(4).set(ValueLayout.JAVA_INT, 0,
+    private static MemorySegment fillErrno(MemorySegment capture, MethodHandle errnoPtr) throws Throwable {
+        ((MemorySegment) errnoPtr.invokeExact()).set(ValueLayout.JAVA_INT, 0,
                 (int) errnoGroupHandle.get(capture, 0L));
         return capture;
     }
