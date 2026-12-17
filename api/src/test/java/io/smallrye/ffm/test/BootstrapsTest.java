@@ -11,13 +11,16 @@ import java.lang.foreign.SymbolLookup;
 import java.lang.invoke.CallSite;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodType;
+import java.lang.invoke.WrongMethodTypeException;
 import java.util.Optional;
 
 import org.junit.jupiter.api.Test;
 
 import io.smallrye.common.os.OS;
+import io.smallrye.ffm.AsType;
 import io.smallrye.ffm.Bootstraps;
 import io.smallrye.ffm.Critical;
+import io.smallrye.ffm.Errno;
 import io.smallrye.ffm.In;
 import io.smallrye.ffm.Lib;
 import io.smallrye.ffm.Link;
@@ -115,6 +118,52 @@ public final class BootstrapsTest {
         MethodType expectedType = MethodType.methodType(int.class, MemorySegment.class, MemorySegment.class, int.class);
         CallSite cs = Bootstraps.downcall(lookup(), "(*sI~)sI", expectedType);
         assertEquals(expectedType, cs.getTarget().type());
+    }
+
+    @Test
+    public void testDowncallErrnoT() {
+        assumeTrue(BootstrapsTest.class.getModule().isNativeAccessEnabled());
+        MethodType intType = MethodType.methodType(int.class, MemorySegment.class, int.class);
+        assertEquals(intType, Bootstraps.downcall(lookup(), "(sI)e", intType).getTarget().type());
+        assertEquals(intType, Bootstraps.downcall(lookup(), "(e)e", intType).getTarget().type());
+        MethodType longType = MethodType.methodType(long.class, MemorySegment.class, long.class);
+        assertEquals(longType, Bootstraps.downcall(lookup(), "(e)e", longType).getTarget().type());
+        MethodType errnoType = MethodType.methodType(Errno.class, MemorySegment.class, Errno.class);
+        assertEquals(errnoType, Bootstraps.downcall(lookup(), "(e)e", errnoType).getTarget().type());
+    }
+
+    @Test
+    public void testDowncallWcharT() {
+        assumeTrue(BootstrapsTest.class.getModule().isNativeAccessEnabled());
+        MethodType intType = MethodType.methodType(int.class, MemorySegment.class, int.class);
+        assertEquals(intType, Bootstraps.downcall(lookup(), "(w)w", intType).getTarget().type());
+        MethodType longType = MethodType.methodType(long.class, MemorySegment.class, long.class);
+        assertEquals(longType, Bootstraps.downcall(lookup(), "(w)w", longType).getTarget().type());
+        MethodType charType = MethodType.methodType(char.class, MemorySegment.class, char.class);
+        assertEquals(charType, Bootstraps.downcall(lookup(), "(w)w", charType).getTarget().type());
+        MethodType variadicIntType = MethodType.methodType(int.class, MemorySegment.class, int.class);
+        assertEquals(variadicIntType, Bootstraps.downcall(lookup(), "(~w)w", variadicIntType).getTarget().type());
+        if (OS.current() == OS.LINUX && "aarch64".equals(System.getProperty("os.arch"))) {
+            assertFalse(AsType.stdc_wchar_t.isSigned());
+        } else if (OS.current() == OS.MAC) {
+            assertTrue(AsType.stdc_wchar_t.isSigned());
+        } else if (OS.current() == OS.WINDOWS) {
+            assertFalse(AsType.stdc_wchar_t.isSigned());
+        }
+    }
+
+    @Test
+    public void testDowncallInvalidDescriptors() {
+        assumeTrue(BootstrapsTest.class.getModule().isNativeAccessEnabled());
+        MethodType voidType = MethodType.methodType(void.class, MemorySegment.class);
+        for (String bad : new String[] {
+                "", "(", "()", "(u", "(u)", "(u))V", "(uX)V",
+                "()u", "()uX", "()X", "()VV", "()sIsI", "(~sI~sI)V"
+        }) {
+            assertThrows(IllegalArgumentException.class, () -> Bootstraps.downcall(lookup(), bad, voidType), bad);
+        }
+        assertThrows(WrongMethodTypeException.class, () -> Bootstraps.downcall(lookup(), "(sI)V", voidType));
+        assertThrows(WrongMethodTypeException.class, () -> Bootstraps.downcall(lookup(), "e()V", voidType));
     }
 
     @Test

@@ -4,11 +4,14 @@ import static io.smallrye.ffm.AsType.*;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.jupiter.api.Assumptions.*;
 
+import java.lang.foreign.MemorySegment;
+
 import org.junit.jupiter.api.Test;
 
 import io.smallrye.ffm.As;
 import io.smallrye.ffm.Errno;
 import io.smallrye.ffm.Link;
+import io.smallrye.ffm.Out;
 
 public final class ReturnTypesTest {
     public ReturnTypesTest() {
@@ -20,6 +23,22 @@ public final class ReturnTypesTest {
         assertEquals(123, atol("123"));
         assertEquals(-123, atol("-123"));
         assertEquals(0, atol("0"));
+    }
+
+    @Test
+    public void testStdcUnsignedLongReturn() {
+        assumeTrue(BootstrapsTest.class.getModule().isNativeAccessEnabled());
+        assertEquals(4294967295L, strtoul("4294967295", MemorySegment.NULL, 10));
+        assertEquals(123L, strtoul("123", MemorySegment.NULL, 10));
+        assertEquals(0L, strtoul("0", MemorySegment.NULL, 10));
+    }
+
+    @Test
+    public void testSizeTReturn() {
+        assumeTrue(BootstrapsTest.class.getModule().isNativeAccessEnabled());
+        assertEquals(5L, strlen("hello"));
+        assertEquals(0L, strlen(""));
+        assertEquals(5, strlenInt("hello"));
     }
 
     @Test
@@ -104,6 +123,15 @@ public final class ReturnTypesTest {
 
     @Link
     private static native @As(stdc_long) long atol(String numberString);
+
+    @Link
+    private static native @As(stdc_unsigned_long) long strtoul(String numberString, @Out MemorySegment endPtr, int base);
+
+    @Link
+    private static native @As(size_t) long strlen(String str);
+
+    @Link(name = "strlen")
+    private static native @As(uintptr) int strlenInt(String str);
 
     @Link
     private static native @As(stdc_long_long) long atoll(String numberString);
