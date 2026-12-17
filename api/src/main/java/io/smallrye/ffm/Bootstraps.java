@@ -223,7 +223,7 @@ public final class Bootstraps {
             default -> (ValueLayout) Linker.nativeLinker().canonicalLayouts().get(kind);
         };
         if (base == null) {
-            throw new NoSuchElementException(name);
+            throw new NoSuchElementException(kind);
         }
         if (name != null && !name.isEmpty() && !name.equals("_")) {
             base = base.withName(name);
