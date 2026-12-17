@@ -90,39 +90,33 @@ public final class Generator {
             newElements.add(ce);
             int size = newElements.size();
             int seek = size - 1;
-            if (size >= 5 && newElements.get(seek) instanceof InvokeInstruction ii
+            if (newElements.get(seek) instanceof InvokeInstruction ii
                     && ii.opcode() == Opcode.INVOKESTATIC
                     && ii.owner().asInternalName().equals("io/smallrye/ffm/Bootstraps")
                     && ii.method().name().equalsString("staticMethod")) {
-                while (newElements.get(--seek) instanceof PseudoInstruction) {
-                }
-                if (newElements.get(seek) instanceof ConstantInstruction.IntrinsicConstantInstruction ic3
-                        && ic3.constantValue() instanceof Integer isInterface) {
-                    while (newElements.get(--seek) instanceof PseudoInstruction) {
-                    }
-                    if (newElements.get(seek) instanceof ConstantInstruction.LoadConstantInstruction ldc2
-                            && ldc2.constantValue() instanceof String methodTypeStr) {
-                        while (newElements.get(--seek) instanceof PseudoInstruction) {
-                        }
-                        if (newElements.get(seek) instanceof ConstantInstruction.LoadConstantInstruction ldc1
-                                && ldc1.constantValue() instanceof String methodName) {
-                            while (newElements.get(--seek) instanceof PseudoInstruction) {
-                            }
-                            if (newElements.get(seek) instanceof ConstantInstruction.LoadConstantInstruction ldc0
-                                    && ldc0.constantValue() instanceof ClassDesc owner) {
-                                found = true;
-                                newElements.subList(seek, size).clear();
-                                LoadableConstantEntry lce = zb.constantPool().methodHandleEntry(
-                                        MethodHandleDesc.ofMethod(
-                                                isInterface.intValue() == 0 ? DirectMethodHandleDesc.Kind.STATIC
-                                                        : DirectMethodHandleDesc.Kind.INTERFACE_STATIC,
-                                                owner,
-                                                methodName,
-                                                MethodTypeDesc.ofDescriptor(methodTypeStr)));
-                                newElements.add(ConstantInstruction.ofLoad(Opcode.LDC_W, lce));
-                            }
-                        }
-                    }
+                int s3 = prevInstruction(newElements, seek);
+                int s2 = prevInstruction(newElements, s3);
+                int s1 = prevInstruction(newElements, s2);
+                int s0 = prevInstruction(newElements, s1);
+                if (s0 >= 0
+                        && newElements.get(s3) instanceof ConstantInstruction.IntrinsicConstantInstruction ic3
+                        && ic3.constantValue() instanceof Integer isInterface
+                        && newElements.get(s2) instanceof ConstantInstruction.LoadConstantInstruction ldc2
+                        && ldc2.constantValue() instanceof String methodTypeStr
+                        && newElements.get(s1) instanceof ConstantInstruction.LoadConstantInstruction ldc1
+                        && ldc1.constantValue() instanceof String methodName
+                        && newElements.get(s0) instanceof ConstantInstruction.LoadConstantInstruction ldc0
+                        && ldc0.constantValue() instanceof ClassDesc owner) {
+                    found = true;
+                    newElements.subList(s0, size).clear();
+                    LoadableConstantEntry lce = zb.constantPool().methodHandleEntry(
+                            MethodHandleDesc.ofMethod(
+                                    isInterface.intValue() == 0 ? DirectMethodHandleDesc.Kind.STATIC
+                                            : DirectMethodHandleDesc.Kind.INTERFACE_STATIC,
+                                    owner,
+                                    methodName,
+                                    MethodTypeDesc.ofDescriptor(methodTypeStr)));
+                    newElements.add(ConstantInstruction.ofLoad(Opcode.LDC_W, lce));
                 }
             }
         }
@@ -138,6 +132,15 @@ public final class Generator {
             });
         }
         return found;
+    }
+
+    private static int prevInstruction(List<CodeElement> elements, int seek) {
+        while (seek > 0) {
+            if (!(elements.get(--seek) instanceof PseudoInstruction)) {
+                return seek;
+            }
+        }
+        return -1;
     }
 
     private static final List<String> defaultLibs = List.of("<<LOADER>>", "<<SYSTEM>>");

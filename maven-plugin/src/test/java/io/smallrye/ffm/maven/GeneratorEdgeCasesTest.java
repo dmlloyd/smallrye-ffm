@@ -1,12 +1,15 @@
 package io.smallrye.ffm.maven;
 
+import static java.lang.constant.ConstantDescs.CD_Class;
 import static java.lang.constant.ConstantDescs.CD_String;
+import static java.lang.constant.ConstantDescs.CD_boolean;
 import static java.lang.constant.ConstantDescs.CD_int;
 import static java.lang.constant.ConstantDescs.CD_void;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import java.lang.constant.ClassDesc;
 import java.lang.constant.MethodTypeDesc;
+import java.lang.invoke.MethodHandle;
 import java.lang.reflect.Field;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -73,6 +76,34 @@ public final class GeneratorEdgeCasesTest {
                     // 2 parameters, but only 1 MethodParameters entry
                     mb.with(MethodParametersAttribute.of(List.of(MethodParameterInfo.ofParameter(Optional.of("a"), 0))));
                 }));
+        Files.write(pkg.resolve("Natives.class"), bytes);
+        assertEquals(List.of(), transform());
+    }
+
+    /**
+     * Verify that {@code processMethodForConstants} guards {@code seek > 0} when scanning backward
+     * past {@code PseudoInstruction}s near the start of a method.
+     */
+    @Test
+    public void testStaticMethodScanNearMethodStart() throws Exception {
+        Path pkg = Files.createDirectories(dir.resolve("org/example"));
+        byte[] bytes = ClassFile.of(ClassFile.StackMapsOption.DROP_STACK_MAPS).build(ClassDesc.of("org.example.Natives"),
+                zb -> zb.withMethod("h", MethodTypeDesc.of(CD_void, CD_int, CD_int, CD_int, CD_int),
+                        ClassFile.ACC_STATIC, mb -> mb.withCode(cb -> {
+                            var start = cb.newBoundLabel();
+                            var end = cb.newLabel();
+                            cb.lineNumber(1);
+                            cb.localVariable(0, "p0", CD_int, start, end);
+                            cb.localVariable(1, "p1", CD_int, start, end);
+                            cb.localVariable(2, "p2", CD_int, start, end);
+                            cb.localVariable(3, "p3", CD_int, start, end);
+                            cb.invokestatic(ClassDesc.of("io.smallrye.ffm.Bootstraps"), "staticMethod",
+                                    MethodTypeDesc.of(ClassDesc.of(MethodHandle.class.getName()), CD_Class, CD_String,
+                                            CD_String, CD_boolean));
+                            cb.pop();
+                            cb.labelBinding(end);
+                            cb.return_();
+                        })));
         Files.write(pkg.resolve("Natives.class"), bytes);
         assertEquals(List.of(), transform());
     }
