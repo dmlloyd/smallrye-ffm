@@ -1,8 +1,29 @@
 package io.smallrye.ffm.maven;
 
-import static io.smallrye.classfile.ClassFile.*;
+import static java.lang.classfile.ClassFile.*;
 import static java.lang.constant.ConstantDescs.*;
 
+import java.lang.classfile.AccessFlags;
+import java.lang.classfile.Annotation;
+import java.lang.classfile.AnnotationElement;
+import java.lang.classfile.AnnotationValue;
+import java.lang.classfile.Attributes;
+import java.lang.classfile.ClassBuilder;
+import java.lang.classfile.ClassElement;
+import java.lang.classfile.ClassModel;
+import java.lang.classfile.CodeBuilder;
+import java.lang.classfile.CodeElement;
+import java.lang.classfile.CodeModel;
+import java.lang.classfile.Label;
+import java.lang.classfile.MethodElement;
+import java.lang.classfile.MethodModel;
+import java.lang.classfile.Opcode;
+import java.lang.classfile.TypeKind;
+import java.lang.classfile.attribute.CodeAttribute;
+import java.lang.classfile.attribute.MethodParameterInfo;
+import java.lang.classfile.attribute.RuntimeInvisibleAnnotationsAttribute;
+import java.lang.classfile.attribute.RuntimeInvisibleParameterAnnotationsAttribute;
+import java.lang.classfile.instruction.InvokeInstruction;
 import java.lang.constant.ClassDesc;
 import java.lang.constant.DirectMethodHandleDesc;
 import java.lang.constant.DynamicCallSiteDesc;
@@ -18,6 +39,7 @@ import java.lang.foreign.StructLayout;
 import java.lang.foreign.SymbolLookup;
 import java.lang.foreign.ValueLayout;
 import java.lang.invoke.VarHandle;
+import java.lang.reflect.AccessFlag;
 import java.nio.charset.Charset;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -25,31 +47,15 @@ import java.util.List;
 import java.util.Optional;
 import java.util.function.Consumer;
 
-import io.smallrye.classfile.AccessFlags;
-import io.smallrye.classfile.Annotation;
-import io.smallrye.classfile.AnnotationElement;
-import io.smallrye.classfile.AnnotationValue;
-import io.smallrye.classfile.Attributes;
-import io.smallrye.classfile.ClassBuilder;
-import io.smallrye.classfile.ClassElement;
-import io.smallrye.classfile.ClassModel;
-import io.smallrye.classfile.CodeBuilder;
-import io.smallrye.classfile.CodeElement;
-import io.smallrye.classfile.CodeModel;
-import io.smallrye.classfile.Label;
-import io.smallrye.classfile.MethodElement;
-import io.smallrye.classfile.MethodModel;
-import io.smallrye.classfile.Opcode;
-import io.smallrye.classfile.PseudoInstruction;
-import io.smallrye.classfile.TypeKind;
-import io.smallrye.classfile.attribute.CodeAttribute;
-import io.smallrye.classfile.attribute.MethodParameterInfo;
-import io.smallrye.classfile.attribute.RuntimeInvisibleAnnotationsAttribute;
-import io.smallrye.classfile.attribute.RuntimeInvisibleParameterAnnotationsAttribute;
-import io.smallrye.classfile.constantpool.LoadableConstantEntry;
-import io.smallrye.classfile.extras.reflect.AccessFlag;
-import io.smallrye.classfile.instruction.ConstantInstruction;
-import io.smallrye.classfile.instruction.InvokeInstruction;
+import io.smallrye.simple_ir.BasicBlock;
+import io.smallrye.simple_ir.BlockRef;
+import io.smallrye.simple_ir.MethodBody;
+import io.smallrye.simple_ir.SimpleIR;
+import io.smallrye.simple_ir.node.ConstantInstructionNode;
+import io.smallrye.simple_ir.node.ConstantNode;
+import io.smallrye.simple_ir.node.InstructionNode;
+import io.smallrye.simple_ir.node.InvokeInstructionNode;
+import io.smallrye.simple_ir.node.Node;
 
 /**
  * The actual SmallRye FFM code generator.
@@ -83,40 +89,48 @@ public final class Generator {
             return false;
         }
         CodeModel cm = mm.code().get();
-        List<CodeElement> elementList = cm.elementList();
-        ArrayList<CodeElement> newElements = new ArrayList<>(elementList.size());
-        boolean found = false;
-        for (CodeElement ce : elementList) {
-            newElements.add(ce);
-            int size = newElements.size();
-            int seek = size - 1;
-            if (newElements.get(seek) instanceof InvokeInstruction ii
+        // Pre-scan before lifting into SimpleIR so unrelated methods pass through untouched
+        boolean hasStaticMethodCall = false;
+        for (CodeElement ce : cm) {
+            if (ce instanceof InvokeInstruction ii
                     && ii.opcode() == Opcode.INVOKESTATIC
                     && ii.owner().asInternalName().equals("io/smallrye/ffm/Bootstraps")
                     && ii.method().name().equalsString("staticMethod")) {
-                int s3 = prevInstruction(newElements, seek);
-                int s2 = prevInstruction(newElements, s3);
-                int s1 = prevInstruction(newElements, s2);
-                int s0 = prevInstruction(newElements, s1);
-                if (s0 >= 0
-                        && newElements.get(s3) instanceof ConstantInstruction.IntrinsicConstantInstruction ic3
-                        && ic3.constantValue() instanceof Integer isInterface
-                        && newElements.get(s2) instanceof ConstantInstruction.LoadConstantInstruction ldc2
-                        && ldc2.constantValue() instanceof String methodTypeStr
-                        && newElements.get(s1) instanceof ConstantInstruction.LoadConstantInstruction ldc1
-                        && ldc1.constantValue() instanceof String methodName
-                        && newElements.get(s0) instanceof ConstantInstruction.LoadConstantInstruction ldc0
-                        && ldc0.constantValue() instanceof ClassDesc owner) {
+                hasStaticMethodCall = true;
+                break;
+            }
+        }
+        if (!hasStaticMethodCall) {
+            return false;
+        }
+        MethodBody body = SimpleIR.readCode(cm);
+        boolean found = false;
+        for (BlockRef ref : List.copyOf(body.blocks())) {
+            BasicBlock block = body.block(ref);
+            if (block == null) {
+                continue;
+            }
+            for (InstructionNode ins : block.instructions()) {
+                if (ins instanceof InvokeInstructionNode ii
+                        && ii.opcode() == Opcode.INVOKESTATIC
+                        && ii.owner().descriptorString().equals("Lio/smallrye/ffm/Bootstraps;")
+                        && ii.name().equals("staticMethod")
+                        && ii.arguments().size() == 4
+                        && constantValue(ii.arguments().get(0)) instanceof ClassDesc owner
+                        && constantValue(ii.arguments().get(1)) instanceof String methodName
+                        && constantValue(ii.arguments().get(2)) instanceof String methodTypeStr
+                        && constantValue(ii.arguments().get(3)) instanceof Integer isInterface) {
                     found = true;
-                    newElements.subList(s0, size).clear();
-                    LoadableConstantEntry lce = zb.constantPool().methodHandleEntry(
-                            MethodHandleDesc.ofMethod(
-                                    isInterface.intValue() == 0 ? DirectMethodHandleDesc.Kind.STATIC
-                                            : DirectMethodHandleDesc.Kind.INTERFACE_STATIC,
-                                    owner,
-                                    methodName,
-                                    MethodTypeDesc.ofDescriptor(methodTypeStr)));
-                    newElements.add(ConstantInstruction.ofLoad(Opcode.LDC_W, lce));
+                    DirectMethodHandleDesc mhDesc = MethodHandleDesc.ofMethod(
+                            isInterface.intValue() == 0 ? DirectMethodHandleDesc.Kind.STATIC
+                                    : DirectMethodHandleDesc.Kind.INTERFACE_STATIC,
+                            owner,
+                            methodName,
+                            MethodTypeDesc.ofDescriptor(methodTypeStr));
+                    ConstantNode mhConst = new ConstantNode(ii.location(),
+                            SimpleIR.defaultInstance().typeOf(CD_MethodHandle), mhDesc);
+                    body.replaceAllUsesWith(ii, mhConst);
+                    body.transformBlock(ref, b -> b.remove(ii));
                 }
             }
         }
@@ -124,7 +138,7 @@ public final class Generator {
             zb.withMethod(mm.methodName(), mm.methodType(), mm.flags().flagsMask(), mb -> {
                 for (MethodElement me : mm.elementList()) {
                     if (me instanceof CodeAttribute) {
-                        mb.withCode(cb -> newElements.forEach(cb::with));
+                        mb.withCode(cb -> SimpleIR.writeCode(body, cb));
                     } else {
                         mb.with(me);
                     }
@@ -134,13 +148,12 @@ public final class Generator {
         return found;
     }
 
-    private static int prevInstruction(List<CodeElement> elements, int seek) {
-        while (seek > 0) {
-            if (!(elements.get(--seek) instanceof PseudoInstruction)) {
-                return seek;
-            }
-        }
-        return -1;
+    private static Object constantValue(Node node) {
+        return switch (node) {
+            case ConstantInstructionNode ci -> ci.constantValue();
+            case ConstantNode cn -> cn.value();
+            default -> null;
+        };
     }
 
     private static final List<String> defaultLibs = List.of("<<LOADER>>", "<<SYSTEM>>");

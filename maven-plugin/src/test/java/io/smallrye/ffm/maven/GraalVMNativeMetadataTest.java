@@ -6,6 +6,13 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.lang.classfile.Annotation;
+import java.lang.classfile.AnnotationElement;
+import java.lang.classfile.AnnotationValue;
+import java.lang.classfile.ClassBuilder;
+import java.lang.classfile.ClassFile;
+import java.lang.classfile.attribute.RuntimeInvisibleAnnotationsAttribute;
+import java.lang.classfile.attribute.RuntimeInvisibleParameterAnnotationsAttribute;
 import java.lang.constant.ClassDesc;
 import java.lang.constant.MethodTypeDesc;
 import java.lang.reflect.Field;
@@ -17,13 +24,6 @@ import java.util.List;
 import org.apache.maven.plugin.MojoFailureException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
-
-import io.smallrye.classfile.Annotation;
-import io.smallrye.classfile.AnnotationElement;
-import io.smallrye.classfile.AnnotationValue;
-import io.smallrye.classfile.ClassFile;
-import io.smallrye.classfile.attribute.RuntimeInvisibleAnnotationsAttribute;
-import io.smallrye.classfile.attribute.RuntimeInvisibleParameterAnnotationsAttribute;
 
 /**
  * The transform goal registers the downcall shapes it links in a GraalVM native metadata file.
@@ -202,7 +202,7 @@ public final class GraalVMNativeMetadataTest {
                 AnnotationElement.of("value", AnnotationValue.ofEnum(CD_AsType, type)));
     }
 
-    private static void method(io.smallrye.classfile.ClassBuilder zb, String name, MethodTypeDesc type,
+    private static void method(ClassBuilder zb, String name, MethodTypeDesc type,
             List<Annotation> annotations, List<List<Annotation>> paramAnnotations) {
         zb.withMethod(name, type, ClassFile.ACC_STATIC | ClassFile.ACC_NATIVE, mb -> {
             mb.with(RuntimeInvisibleAnnotationsAttribute.of(annotations));

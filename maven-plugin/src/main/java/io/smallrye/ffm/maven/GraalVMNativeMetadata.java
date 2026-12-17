@@ -1,6 +1,10 @@
 package io.smallrye.ffm.maven;
 
 import java.io.IOException;
+import java.lang.classfile.ClassModel;
+import java.lang.classfile.CodeElement;
+import java.lang.classfile.MethodModel;
+import java.lang.classfile.instruction.InvokeDynamicInstruction;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -9,11 +13,6 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Set;
 import java.util.TreeSet;
-
-import io.smallrye.classfile.ClassModel;
-import io.smallrye.classfile.CodeElement;
-import io.smallrye.classfile.MethodModel;
-import io.smallrye.classfile.instruction.InvokeDynamicInstruction;
 
 /**
  * The GraalVM native image reachability metadata for the downcalls linked by transformed classes.

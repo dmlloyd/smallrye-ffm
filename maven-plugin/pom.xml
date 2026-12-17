@@ -12,9 +12,6 @@
     <name>SmallRye FFM - Maven Plugin</name>
 
     <properties>
-        <maven.compiler.source>22</maven.compiler.source>
-        <maven.compiler.target>22</maven.compiler.target>
-        <maven.compiler.release>22</maven.compiler.release>
         <version.org.apache.maven.compiler-plugin>3.14.1</version.org.apache.maven.compiler-plugin>
         <version.org.apache.maven.maven-plugin>2.2.1</version.org.apache.maven.maven-plugin>
         <version.org.apache.maven.maven-settings>3.9.11</version.org.apache.maven.maven-settings>
@@ -40,8 +37,8 @@
 
     <dependencies>
         <dependency>
-            <groupId>io.smallrye.classfile</groupId>
-            <artifactId>jdk-classfile-backport</artifactId>
+            <groupId>io.smallrye.simple_ir</groupId>
+            <artifactId>smallrye-simple-ir</artifactId>
         </dependency>
         <dependency>
             <groupId>org.sonatype.sisu</groupId>
