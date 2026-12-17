@@ -26,6 +26,13 @@ final class StructRegistry {
     }
 
     /**
+     * {@return an empty registry backed by an empty classpath index and empty external layouts}
+     */
+    static StructRegistry empty() {
+        return new StructRegistry(ClassPathIndex.empty(), ExternalLayouts.empty());
+    }
+
+    /**
      * Register and inspect a parsed {@link ClassModel} from the current module.
      *
      * @param cm the class model (must not be {@code null})

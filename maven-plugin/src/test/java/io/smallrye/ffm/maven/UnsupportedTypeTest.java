@@ -39,6 +39,8 @@ public final class UnsupportedTypeTest {
     private static final Annotation VARIADIC = Annotation.of(ClassDesc.of("io.smallrye.ffm.Variadic"));
     private static final Annotation CAPTURE = Annotation.of(ClassDesc.of("io.smallrye.ffm.Capture"));
     private static final Annotation RETURN = Annotation.of(ClassDesc.of("io.smallrye.ffm.Return"));
+    private static final Annotation STRUCT = Annotation.of(ClassDesc.of("io.smallrye.ffm.Struct"));
+    private static final Annotation BY_VALUE = Annotation.of(ClassDesc.of("io.smallrye.ffm.ByValue"));
     private static final ClassDesc CD_ARENA = ClassDesc.of("java.lang.foreign.Arena");
     private static final ClassDesc CD_SEGMENT_ALLOCATOR = ClassDesc.of("java.lang.foreign.SegmentAllocator");
     private static final ClassDesc CD_MEMORY_SEGMENT = ClassDesc.of("java.lang.foreign.MemorySegment");
@@ -193,9 +195,74 @@ public final class UnsupportedTypeTest {
     }
 
     @Test
-    public void testReturnAnnotationIsRejected() throws Exception {
+    public void testReturnAnnotationValidation() throws Exception {
+        // @Return on plain MemorySegment (non-@Struct/@Union) is rejected
         writeNative("withReturn", MethodTypeDesc.of(CD_void, CD_MEMORY_SEGMENT), List.of(List.of(RETURN)));
         assertThrows(MojoFailureException.class, this::transform);
+
+        // @Return on @Struct with non-void return type is rejected
+        ClassDesc pt = writeStruct("Pt");
+        writeNative("withReturnNonVoid", MethodTypeDesc.of(CD_int, pt), List.of(List.of(RETURN)));
+        assertThrows(MojoFailureException.class, this::transform);
+
+        // Multiple @Return parameters are rejected
+        writeNative("withMultipleReturns", MethodTypeDesc.of(CD_void, pt, pt),
+                List.of(List.of(RETURN), List.of(RETURN)));
+        assertThrows(MojoFailureException.class, this::transform);
+
+        // @Return combined with @Out is rejected
+        writeNative("withReturnAndOut", MethodTypeDesc.of(CD_void, pt), List.of(List.of(RETURN, OUT)));
+        assertThrows(MojoFailureException.class, this::transform);
+
+        // Valid @Return on @Struct with void return is accepted
+        writeNative("withValidReturn", MethodTypeDesc.of(CD_void, pt), List.of(List.of(RETURN)));
+        transform();
+    }
+
+    @Test
+    public void testByValueAndStructValidation() throws Exception {
+        ClassDesc pt = writeStruct("Pt");
+        // @ByValue return without Arena/SegmentAllocator is rejected
+        writeTypeUseReturnNative("byValNoAlloc", MethodTypeDesc.of(pt), List.of(BY_VALUE));
+        MojoFailureException e1 = assertThrows(MojoFailureException.class, this::transform);
+        assertTrue(e1.getMessage().contains("requires an Arena or SegmentAllocator"), e1.getMessage());
+
+        // @ByValue return WITH Arena is accepted
+        writeTypeUseReturnNative("byValWithAlloc", MethodTypeDesc.of(pt, CD_ARENA), List.of(BY_VALUE));
+        transform();
+
+        // Multi-dimensional struct array parameter is rejected
+        writeNative("multiDimStruct", MethodTypeDesc.of(CD_void, pt.arrayType(2)), List.of());
+        assertThrows(MojoFailureException.class, this::transform);
+    }
+
+    private ClassDesc writeStruct(String simpleName) throws Exception {
+        Path pkg = Files.createDirectories(dir.resolve("org/example"));
+        ClassDesc desc = ClassDesc.of("org.example." + simpleName);
+        byte[] bytes = ClassFile.of().build(desc, zb -> {
+            zb.with(RuntimeInvisibleAnnotationsAttribute.of(List.of(STRUCT)));
+            zb.withField("x", CD_int, ClassFile.ACC_PUBLIC);
+        });
+        Files.write(pkg.resolve(simpleName + ".class"), bytes);
+        return desc;
+    }
+
+    private void writeTypeUseReturnNative(String name, MethodTypeDesc type, List<Annotation> retTypeAnns)
+            throws Exception {
+        Path pkg = Files.createDirectories(dir.resolve("org/example"));
+        List<java.lang.classfile.TypeAnnotation> tas = retTypeAnns.stream()
+                .map(ann -> java.lang.classfile.TypeAnnotation.of(
+                        java.lang.classfile.TypeAnnotation.TargetInfo.ofMethodReturn(),
+                        List.of(),
+                        ann))
+                .toList();
+        byte[] bytes = ClassFile.of().build(ClassDesc.of("org.example.Natives"), zb -> {
+            zb.withMethod(name, type, ClassFile.ACC_STATIC | ClassFile.ACC_NATIVE, mb -> {
+                mb.with(RuntimeInvisibleAnnotationsAttribute.of(List.of(LINK)));
+                mb.with(java.lang.classfile.attribute.RuntimeInvisibleTypeAnnotationsAttribute.of(tas));
+            });
+        });
+        Files.write(pkg.resolve("Natives.class"), bytes);
     }
 
     private List<String> transform() throws Exception {

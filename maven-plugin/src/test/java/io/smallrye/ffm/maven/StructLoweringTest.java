@@ -257,6 +257,47 @@ public final class StructLoweringTest {
         assertTrue(exInlineAssign.getMessage().contains("Cannot reassign inline @Length array field"));
     }
 
+    /**
+     * Verify passing a {@code NATIVE_ARRAY} to a {@code @Link} {@code T[]} parameter or passing
+     * the wrong {@code @Struct} type to a {@code @Link} parameter is rejected at build time.
+     */
+    @Test
+    public void testNativeArrayAndWrongStructToLinkRejected() throws Exception {
+        MojoFailureException exNativeArr = assertFailsTransform("NativeArrToLink", """
+                package org.test;
+                import java.lang.foreign.Arena;
+                import io.smallrye.ffm.FFM;
+                import io.smallrye.ffm.Link;
+                public class NativeArrToLink {
+                    @Link public static native void takesInts(int[] p);
+                    public static void run(Arena a) {
+                        int[] arr = FFM.allocateInts(a, 4);
+                        takesInts(arr);
+                    }
+                }
+                """);
+        assertTrue(exNativeArr.getMessage().contains("Cannot pass native array to @Link/@Dispatch array parameter"));
+
+        MojoFailureException exWrongStruct = assertFailsTransform("WrongStructToLink", """
+                package org.test;
+                import java.lang.foreign.Arena;
+                import io.smallrye.ffm.FFM;
+                import io.smallrye.ffm.Link;
+                import io.smallrye.ffm.Struct;
+                public class WrongStructToLink {
+                    @Struct public static class A { public int x; }
+                    @Struct public static class B { public int y; }
+                    @Link public static native void takesA(A a);
+                    public static void run(Arena arena) {
+                        B b = FFM.allocate(arena);
+                        takesA((A) (Object) b);
+                    }
+                }
+                """);
+        assertTrue(exWrongStruct.getMessage().contains("Incompatible")
+                || exWrongStruct.getMessage().contains("Cannot pass"));
+    }
+
     private MojoFailureException assertFailsTransform(String simpleName, String source) throws Exception {
         Path caseDir = Files.createDirectories(tempDir.resolve(simpleName));
         Path stubsDir = ensureStubs();
@@ -285,13 +326,19 @@ public final class StructLoweringTest {
                 package io.smallrye.ffm;
                 import java.lang.annotation.*;
                 @Retention(RetentionPolicy.CLASS) @Target(ElementType.TYPE)
-                public @interface Struct { LayoutStrategy strategy() default LayoutStrategy.NATURAL; }
+                public @interface Struct { LayoutStrategy layout() default LayoutStrategy.NATURAL; }
                 """));
         files.add(writeStub(stubsSrc, "io/smallrye/ffm/Union.java", """
                 package io.smallrye.ffm;
                 import java.lang.annotation.*;
                 @Retention(RetentionPolicy.CLASS) @Target(ElementType.TYPE)
-                public @interface Union { LayoutStrategy strategy() default LayoutStrategy.NATURAL; }
+                public @interface Union { LayoutStrategy layout() default LayoutStrategy.NATURAL; }
+                """));
+        files.add(writeStub(stubsSrc, "io/smallrye/ffm/Link.java", """
+                package io.smallrye.ffm;
+                import java.lang.annotation.*;
+                @Retention(RetentionPolicy.CLASS) @Target(ElementType.METHOD)
+                public @interface Link { String name() default ""; }
                 """));
         files.add(writeStub(stubsSrc, "io/smallrye/ffm/ByValue.java", """
                 package io.smallrye.ffm;

@@ -92,7 +92,8 @@ public abstract class AbstractTransformMojo extends AbstractMojo {
             }
             registry.validateAll();
             SimpleIR ir = SimpleIR.create(index);
-            cnt = transformClasses(cf, ir, registry, index, parsedClasses, metadata);
+            cnt = transformClasses(cf, ir, registry, index, parsedClasses,
+                    generateGraalVMNativeMetadata ? metadata : null);
         } catch (IllegalArgumentException e) {
             throw new MojoFailureException(e.getMessage(), e);
         } catch (IOException e) {
@@ -158,13 +159,15 @@ public abstract class AbstractTransformMojo extends AbstractMojo {
             }
             if (resHolder.res) {
                 cnt++;
-                metadata.addClass(cf.parse(result));
+                if (metadata != null) {
+                    metadata.addClass(cf.parse(result));
+                }
                 try {
                     Files.write(file, result);
                 } catch (IOException e) {
                     throw new MojoFailureException("Failed to write " + file, e);
                 }
-            } else {
+            } else if (metadata != null) {
                 metadata.addClass(cm);
             }
         }

@@ -44,6 +44,7 @@ public final class Bootstraps {
     }
 
     private static final Linker.Option[] NO_OPTIONS = new Linker.Option[0];
+    private static final MemoryLayout[] NO_LAYOUTS = new MemoryLayout[0];
 
     /* @formatter:off */
     /**
@@ -998,7 +999,7 @@ public final class Bootstraps {
 
     flag := 'e' | 'E' | 'W' | 'r' | 'R'
 
-    type := 'u' intType | 's' intType | 'e' | 'c' | 'w' | '*' | 'F' | 'D' | 'Z'
+    type := 'u' intType | 's' intType | 'e' | 'c' | 'w' | '*' | 'F' | 'D' | 'Z' | 'G'
 
     retType := type | 'V'
 
@@ -1043,6 +1044,7 @@ public final class Bootstraps {
      * <li>{@code F} - a 32-bit floating-point value (Java and C {@code float})</li>
      * <li>{@code D} - a 64-bit floating-point value (Java and C {@code double})</li>
      * <li>{@code Z} - a {@code boolean} (equivalent to C {@code _Bool/bool})</li>
+     * <li>{@code G} - a by-value C {@code struct} or {@code union} ({@link GroupLayout}, passed via bootstrap args)</li>
      * </ul>
      *
      * @param lookup the caller lookup, provided by the JVM (must not be {@code null})
@@ -1052,6 +1054,23 @@ public final class Bootstraps {
      */
     /* @formatter:on */
     public static CallSite downcall(MethodHandles.Lookup lookup, String descStr, MethodType type) {
+        return downcall(lookup, descStr, type, NO_LAYOUTS);
+    }
+
+    /**
+     * Invoke-dynamic bootstrap which invokes a downcall method handle, accepting one {@link GroupLayout}
+     * bootstrap argument for each {@code 'G'} descriptor entry (in parameter order, followed by return if applicable).
+     * When the return type is {@code 'G'}, the call site accepts a {@link SegmentAllocator} immediately after the
+     * target function {@link MemorySegment} (and before any captured call-state {@link MemorySegment}).
+     *
+     * @param lookup the caller lookup, provided by the JVM (must not be {@code null})
+     * @param descStr the native descriptor string (must not be {@code null})
+     * @param type the method type corresponding to the downcall handle, provided by the JVM (must not be {@code null})
+     * @param groupLayouts the group layouts corresponding to {@code 'G'} entries in {@code descStr}
+     * @return a call site which invokes the downcall (not {@code null})
+     */
+    public static CallSite downcall(MethodHandles.Lookup lookup, String descStr, MethodType type,
+            MemoryLayout... groupLayouts) {
         MethodHandle handle;
         // the descriptors for downcall handles are indy-hostile, so map them more nicely
         boolean critical = false;
@@ -1063,6 +1082,7 @@ public final class Bootstraps {
         int argStart = -1;
         // always accept the function pointer as the first argument
         int argCount = 1;
+        int groupCount = 0;
         // initial scan & validation: flag* '(' type* ('~' type*)? ')' retType
         int nameLen = descStr.length();
         int h = 0;
@@ -1095,6 +1115,9 @@ public final class Bootstraps {
                 variadic = argCount - 1;
                 h++;
             } else {
+                if (descStr.charAt(h) == 'G') {
+                    groupCount++;
+                }
                 h = scanDescType(descStr, h, false);
                 if (h < 0) {
                     throw invalidDesc(descStr);
@@ -1105,6 +1128,25 @@ public final class Bootstraps {
         // require closing ')', followed by exactly one return type consuming the rest of the string
         if (h >= nameLen || scanDescType(descStr, h + 1, true) != nameLen) {
             throw invalidDesc(descStr);
+        }
+        boolean hasGroupReturn = descStr.charAt(h + 1) == 'G';
+        if (hasGroupReturn) {
+            groupCount++;
+            argCount++;
+        }
+        if (groupLayouts == null || groupLayouts.length != groupCount) {
+            throw new IllegalArgumentException(
+                    "Expected " + groupCount + " group layout(s) for " + descStr + ", got "
+                            + (groupLayouts == null ? 0 : groupLayouts.length));
+        }
+        for (MemoryLayout gl : groupLayouts) {
+            if (gl == null) {
+                return new ConstantCallSite(throwUnsupportedHandle(
+                        "Type is not supported on platform " + OS.current() + "/" + CPU.host(), type));
+            }
+            if (!(gl instanceof GroupLayout)) {
+                throw new IllegalArgumentException("Expected GroupLayout for 'G' descriptor entry, got " + gl);
+            }
         }
 
         int size = 0;
@@ -1162,11 +1204,19 @@ public final class Bootstraps {
         int param = 1;
         // Count integer/pointer ABI arguments (floating-point args use separate vector registers on AAPCS64/SysV).
         int intArgIndex = 0;
+        int gIdx = 0;
         List<MemoryLayout> layouts = new ArrayList<>(argCount);
         List<MethodHandle> convs = new ArrayList<>(argCount);
         MethodHandle returnConv = null;
         // first, the symbol
         convs.add(null);
+        // next, segment allocator for GroupLayout return (if any; Linker places this right after symbol)
+        if (hasGroupReturn) {
+            convs.add(null);
+            if (type.parameterType(param++) != SegmentAllocator.class) {
+                throw new IllegalArgumentException("Group return allocator argument type must be SegmentAllocator");
+            }
+        }
         // next, capture (if any)
         if (capture > 0) {
             convs.add(null);
@@ -1174,8 +1224,6 @@ public final class Bootstraps {
                 throw new IllegalArgumentException("Capture argument type must be MemorySegment");
             }
         }
-        // next, segment allocator (if any)
-        // todo: (for structure support)
         // finally, actual parameters
         boolean hasParamConv = false;
         for (int k = argStart; k < nameLen;) {
@@ -1195,6 +1243,14 @@ public final class Bootstraps {
                                 throw new IllegalArgumentException("Return type mismatch");
                             }
                             desc = FunctionDescriptor.ofVoid(layouts.toArray(MemoryLayout[]::new));
+                            k++;
+                        }
+                        case 'G' -> {
+                            if (type.returnType() != void.class && type.returnType() != MemorySegment.class) {
+                                throw new IllegalArgumentException(
+                                        "Group return Java type must be MemorySegment or void, got " + type.returnType());
+                            }
+                            desc = FunctionDescriptor.of(groupLayouts[gIdx++], layouts.toArray(MemoryLayout[]::new));
                             k++;
                         }
                         default -> {
@@ -1259,7 +1315,7 @@ public final class Bootstraps {
                         MethodHandle fill = MethodHandles.insertArguments(staticMethod(Bootstraps.class, "fillErrno",
                                 "(Ljava/lang/foreign/MemorySegment;Ljava/lang/invoke/MethodHandle;)Ljava/lang/foreign/MemorySegment;",
                                 false), 1, errnoPtr);
-                        handle = MethodHandles.collectArguments(handle, 1, fill);
+                        handle = MethodHandles.collectArguments(handle, hasGroupReturn ? 2 : 1, fill);
                     }
                     if (type.returnType() == void.class && handle.type().returnType() != void.class) {
                         // discard native return value when Java method is declared void
@@ -1274,12 +1330,22 @@ public final class Bootstraps {
                 }
                 default -> {
                     char descChar = descStr.charAt(k);
-                    MemoryLayout layout = paramLayoutOf(descStr, k, isVar, intArgIndex);
+                    MemoryLayout layout = descChar == 'G'
+                            ? groupLayouts[gIdx++]
+                            : paramLayoutOf(descStr, k, isVar, intArgIndex);
                     Class<?> paramType = type.parameterType(param);
-                    MethodHandle conv = inputConvOf(descStr, k, paramType, isVar, intArgIndex);
-                    if (conv != null && conv.type().parameterType(0) != paramType) {
-                        // the conversion takes a supertype of the parameter type (e.g. NativeIntValued)
-                        conv = conv.asType(conv.type().changeParameterType(0, paramType));
+                    MethodHandle conv;
+                    if (descChar == 'G') {
+                        if (paramType != MemorySegment.class) {
+                            throw invalidTypeForDescType(descStr, k, paramType);
+                        }
+                        conv = null;
+                    } else {
+                        conv = inputConvOf(descStr, k, paramType, isVar, intArgIndex);
+                        if (conv != null && conv.type().parameterType(0) != paramType) {
+                            // the conversion takes a supertype of the parameter type (e.g. NativeIntValued)
+                            conv = conv.asType(conv.type().changeParameterType(0, paramType));
+                        }
                     }
                     k += charCount(descStr, k);
                     if (conv != null) {
@@ -1337,6 +1403,48 @@ public final class Bootstraps {
             segment.setAtIndex(ValueLayout.ADDRESS, i, array[i]);
         }
         return segment;
+    }
+
+    /**
+     * Copy an array of {@link MemorySegment} struct pointers into a newly allocated native segment,
+     * mapping {@code null} array elements to {@link MemorySegment#NULL}.
+     *
+     * @param allocator the segment allocator to use (must not be {@code null})
+     * @param array the source array of segments, or {@code null} to pass {@code NULL}
+     * @return a native segment containing the addresses of all array elements, or {@link MemorySegment#NULL}
+     *         if {@code array} is {@code null} (not {@code null})
+     */
+    public static MemorySegment copyStructArrayToNative(SegmentAllocator allocator, MemorySegment[] array) {
+        if (array == null) {
+            return MemorySegment.NULL;
+        }
+        MemorySegment segment = allocator.allocate(ValueLayout.ADDRESS, array.length);
+        for (int i = 0; i < array.length; i++) {
+            MemorySegment elem = array[i];
+            segment.setAtIndex(ValueLayout.ADDRESS, i, elem == null ? MemorySegment.NULL : elem);
+        }
+        return segment;
+    }
+
+    /**
+     * Validate a {@link Return @Return} destination buffer against the target structure or union layout.
+     *
+     * @param dest the destination buffer segment (must not be {@code null})
+     * @param layout the target structure or union layout (may be {@code null} if unsupported on this platform)
+     * @param typeName the human-readable structure or union name (must not be {@code null})
+     * @return {@code dest} if valid
+     * @throws UnsupportedOperationException if {@code layout} is {@code null}
+     * @throws IllegalArgumentException if {@code dest.byteSize() < layout.byteSize()}
+     */
+    public static MemorySegment validateReturnBuffer(MemorySegment dest, MemoryLayout layout, String typeName) {
+        MemoryLayout req = requireLayout(layout, typeName);
+        Assert.checkNotNullParam("dest", dest);
+        if (dest.byteSize() < req.byteSize()) {
+            throw new IllegalArgumentException(
+                    "Return buffer for " + typeName + " is too small: expected at least " + req.byteSize()
+                            + " bytes, got " + dest.byteSize());
+        }
+        return dest;
     }
 
     /**
@@ -1416,7 +1524,7 @@ public final class Bootstraps {
                     default -> -1;
                 };
             }
-            case 'e', 'c', 'w', '*', 'Z', 'F', 'D' -> offs + 1;
+            case 'e', 'c', 'w', '*', 'Z', 'F', 'D', 'G' -> offs + 1;
             case 'V' -> allowVoid ? offs + 1 : -1;
             default -> -1;
         };
@@ -3348,55 +3456,72 @@ public final class Bootstraps {
 
     /**
      * Determine whether a structure or native array backing segment represents C {@code NULL}
-     * (either Java {@code null} or address {@code 0L}).
+     * (either Java {@code null} or a native segment with address {@code 0L}).
      *
      * @param segment the candidate segment (may be {@code null})
-     * @return {@code true} if {@code segment} is {@code null} or has address {@code 0L}
+     * @return {@code true} if {@code segment} is {@code null} or native with address {@code 0L}
      */
     public static boolean isNullSegment(MemorySegment segment) {
-        return segment == null || segment.address() == 0L;
+        return segment == null || (segment.isNative() && segment.address() == 0L);
     }
 
     /**
-     * Compare two structure or native array backing segments by native address, treating {@code null} and
-     * {@link MemorySegment#NULL} identically as address {@code 0L}.
+     * Compare two structure or native array backing segments, treating {@code null} and
+     * {@link MemorySegment#NULL} identically, comparing native addresses for native segments,
+     * and comparing reference identity for heap segments.
      *
      * @param a the first segment (may be {@code null})
      * @param b the second segment (may be {@code null})
-     * @return {@code true} if both segments represent the same native address
+     * @return {@code true} if both segments represent the same backing storage
      */
     public static boolean sameAddress(MemorySegment a, MemorySegment b) {
-        return (a == null ? 0L : a.address()) == (b == null ? 0L : b.address());
+        boolean nullA = isNullSegment(a);
+        boolean nullB = isNullSegment(b);
+        if (nullA || nullB) {
+            return nullA && nullB;
+        }
+        if (!a.isNative() || !b.isNative()) {
+            return a == b;
+        }
+        return a.address() == b.address();
     }
 
     /**
      * Reinterpret a returned or loaded struct pointer {@link MemorySegment} to {@code targetLayout.byteSize()}
      * if it currently has zero byte size, returning {@link MemorySegment#NULL} if the pointer is {@code null}
-     * or its address is zero.
+     * or a native pointer whose address is zero.
      *
      * @param ptr the pointer segment (may be {@code null})
      * @param targetLayout the target layout (must not be {@code null})
      * @return the reinterpreted segment, or {@link MemorySegment#NULL} if {@code ptr} is null/zero
      */
     public static MemorySegment reinterpretStruct(MemorySegment ptr, MemoryLayout targetLayout) {
-        if (ptr == null || ptr.address() == 0L) {
+        if (ptr == null || (ptr.isNative() && ptr.address() == 0L)) {
             return MemorySegment.NULL;
+        }
+        if (!ptr.isNative()) {
+            if (ptr.byteSize() < targetLayout.byteSize()) {
+                throw new IllegalArgumentException(
+                        "Heap segment byteSize " + ptr.byteSize() + " is smaller than required layout byteSize "
+                                + targetLayout.byteSize());
+            }
+            return ptr;
         }
         return ptr.byteSize() == 0L ? ptr.reinterpret(targetLayout.byteSize()) : ptr;
     }
 
     /**
      * Reinterpret an unsized native array pointer {@link MemorySegment} so elements can be indexed,
-     * returning {@link MemorySegment#NULL} if {@code ptr} is {@code null} or has address zero.
+     * returning {@link MemorySegment#NULL} if {@code ptr} is {@code null} or a native pointer with address zero.
      *
      * @param ptr the pointer segment (may be {@code null})
      * @return the indexable segment, or {@link MemorySegment#NULL} if {@code ptr} is null/zero
      */
     public static MemorySegment reinterpretArray(MemorySegment ptr) {
-        if (ptr == null || ptr.address() == 0L) {
+        if (ptr == null || (ptr.isNative() && ptr.address() == 0L)) {
             return MemorySegment.NULL;
         }
-        return ptr.byteSize() == 0L ? ptr.reinterpret(Long.MAX_VALUE) : ptr;
+        return ptr.isNative() && ptr.byteSize() == 0L ? ptr.reinterpret(Long.MAX_VALUE) : ptr;
     }
 
     /**

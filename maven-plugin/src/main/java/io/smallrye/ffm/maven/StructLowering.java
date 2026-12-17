@@ -64,6 +64,7 @@ import io.smallrye.simple_ir.node.ConstantNode;
 import io.smallrye.simple_ir.node.ConvertInstructionNode;
 import io.smallrye.simple_ir.node.FieldInstructionNode;
 import io.smallrye.simple_ir.node.GotoInstructionNode;
+import io.smallrye.simple_ir.node.InitializedNode;
 import io.smallrye.simple_ir.node.InstructionNode;
 import io.smallrye.simple_ir.node.InvokeDynamicInstructionNode;
 import io.smallrye.simple_ir.node.InvokeInstructionNode;
@@ -140,7 +141,7 @@ final class StructLowering {
         }
         String methodCtx = ownerBinaryName + "." + mm.methodName().stringValue()
                 + mm.methodTypeSymbol().descriptorString();
-        if (!mm.flags().has(AccessFlag.NATIVE)) {
+        if (!mm.flags().has(AccessFlag.NATIVE) && !hasLinkOrDispatchAnnotation(mm)) {
             validateNonNativeSignature(mm.methodTypeSymbol(), methodCtx, registry);
         }
         if (mm.code().isEmpty()) {
@@ -156,7 +157,7 @@ final class StructLowering {
         if (!analysis.needsTransform()) {
             return false;
         }
-        lower(body, methodCtx, ir, registry, analysis);
+        lower(body, methodCtx, ir, registry, index, analysis);
 
         zb.withMethod(mm.methodName(), mm.methodType(), mm.flags().flagsMask(), mb -> {
             for (MethodElement me : mm.elementList()) {
@@ -181,6 +182,56 @@ final class StructLowering {
                         "@Struct/@Union types are not allowed in non-@Link/@Dispatch method signatures: " + methodCtx);
             }
         }
+    }
+
+    private static boolean hasLinkOrDispatchAnnotation(MethodModel mm) {
+        Optional<RuntimeInvisibleAnnotationsAttribute> ria = mm.findAttribute(Attributes.runtimeInvisibleAnnotations());
+        if (ria.isEmpty()) {
+            return false;
+        }
+        for (Annotation ann : ria.get().annotations()) {
+            ClassDesc ad = ClassDesc.ofDescriptor(ann.className().stringValue());
+            if (CD_Link.equals(ad) || CD_Dispatch.equals(ad)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean hasStructSignature(MethodTypeDesc desc, StructRegistry registry) {
+        if (isStructOrStructArray(desc.returnType(), registry)) {
+            return true;
+        }
+        for (ClassDesc param : desc.parameterList()) {
+            if (isStructOrStructArray(param, registry)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static MethodTypeDesc eraseStructMethodType(MethodTypeDesc desc, StructRegistry registry) {
+        ClassDesc ret = eraseStructClassDesc(desc.returnType(), registry);
+        List<ClassDesc> params = new ArrayList<>(desc.parameterCount());
+        boolean changed = !ret.equals(desc.returnType());
+        for (int i = 0; i < desc.parameterCount(); i++) {
+            ClassDesc p = desc.parameterType(i);
+            ClassDesc ep = eraseStructClassDesc(p, registry);
+            if (!ep.equals(p)) {
+                changed = true;
+            }
+            params.add(ep);
+        }
+        return changed ? MethodTypeDesc.of(ret, params) : desc;
+    }
+
+    private static ClassDesc eraseStructClassDesc(ClassDesc desc, StructRegistry registry) {
+        ClassDesc leaf = leafComponent(desc);
+        if (leaf.isClassOrInterface() && registry.find(leaf).isPresent()) {
+            int rank = arrayRank(desc);
+            return rank == 0 ? CD_MemorySegment : CD_MemorySegment.arrayType(rank);
+        }
+        return desc;
     }
 
     private static boolean isStructOrStructArray(ClassDesc desc, StructRegistry registry) {
@@ -386,6 +437,9 @@ final class StructLowering {
                     needsTransform = true;
                 } else if (ins instanceof NewMultiArrayInstructionNode nma
                         && isStructOrStructArray(nma.arrayDesc(), registry)) {
+                    needsTransform = true;
+                } else if (ins instanceof InvokeInstructionNode ii
+                        && hasStructSignature(ii.methodType().toMethodTypeDesc(), registry)) {
                     needsTransform = true;
                 }
             }
@@ -677,6 +731,11 @@ final class StructLowering {
                 }
                 yield Provenance.PLAIN;
             }
+            case InitializedNode init -> {
+                evalNode(init.uninitializedNode(), locals, nodeProvs, castSlotTypes, wrappedFfmCalls, methodCtx, registry,
+                        index, strictVerify);
+                yield Provenance.PLAIN;
+            }
             case NewArrayInstructionNode na -> {
                 evalNode(na.lengthNode(), locals, nodeProvs, castSlotTypes, wrappedFfmCalls, methodCtx, registry, index,
                         strictVerify);
@@ -884,6 +943,47 @@ final class StructLowering {
                                         + "; use FFM.segment(...) if you need the backing MemorySegment");
                     }
                 }
+            } else {
+                MethodTypeDesc targetDesc = ii.methodType().toMethodTypeDesc();
+                for (int i = 0; i < targetDesc.parameterCount(); i++) {
+                    ClassDesc paramDesc = targetDesc.parameterType(i);
+                    Provenance argProv = argProvs.get(i);
+                    if (registry.find(paramDesc).isPresent()) {
+                        if (argProv != Provenance.NULL_LITERAL
+                                && !(argProv instanceof Provenance.Struct s && s.structType().equals(paramDesc))) {
+                            throw new IllegalArgumentException(
+                                    "Incompatible argument " + argProv + " for @Link/@Dispatch parameter "
+                                            + ClassPathIndex.binaryName(paramDesc) + " in " + methodCtx);
+                        }
+                    } else if (paramDesc.isArray()) {
+                        if (argProv instanceof Provenance.NativeArray) {
+                            throw new IllegalArgumentException(
+                                    "Cannot pass native array to @Link/@Dispatch array parameter in " + methodCtx
+                                            + "; declare parameter as MemorySegment and pass FFM.segment(...)");
+                        }
+                        if (isStructOrStructArray(paramDesc, registry)) {
+                            ClassDesc leaf = leafComponent(paramDesc);
+                            if (argProv != Provenance.NULL_LITERAL
+                                    && !(argProv instanceof Provenance.HeapArray ha && ha.rank() == 1
+                                            && ha.leafType().equals(leaf))) {
+                                throw new IllegalArgumentException(
+                                        "Incompatible argument " + argProv + " for @Link/@Dispatch struct array parameter "
+                                                + ClassPathIndex.binaryName(leaf) + "[] in " + methodCtx);
+                            }
+                        }
+                    } else if (isEscapingProvenance(argProv, registry)) {
+                        throw new IllegalArgumentException(
+                                "Cannot pass @Struct/@Union or native array to non-struct @Link/@Dispatch parameter "
+                                        + ClassPathIndex.binaryName(ii.owner()) + "." + ii.name() + " in " + methodCtx
+                                        + "; use FFM.segment(...) if you need the backing MemorySegment");
+                    }
+                }
+            }
+        }
+        if (isLinkOrDispatchCall(ii, index)) {
+            ClassDesc retDesc = ii.methodType().returnType().classDesc();
+            if (registry.find(retDesc).isPresent()) {
+                return new Provenance.Struct(retDesc);
             }
         }
         return Provenance.PLAIN;
@@ -1307,7 +1407,7 @@ final class StructLowering {
     // =========================================================================
 
     private static void lower(MethodBody body, String methodCtx, SimpleIR ir, StructRegistry registry,
-            AnalysisResult analysis) {
+            ClassPathIndex index, AnalysisResult analysis) {
         LayoutConstantBuilder layouts = new LayoutConstantBuilder(registry);
         JavaType jtSegment = ir.typeOf(CD_MemorySegment);
 
@@ -1395,7 +1495,7 @@ final class StructLowering {
 
             for (InstructionNode ins : block.instructions()) {
                 Node replacement = lowerInstruction(ins, bb, nodeProvs, loweredNodes, replacementSlots,
-                        analysis.castSlotTypes(), layouts, ir, registry, methodCtx);
+                        analysis.castSlotTypes(), layouts, ir, registry, index, methodCtx);
                 if (replacement instanceof InstructionNode repIns) {
                     if (emittedNodes.add(repIns)) {
                         bb.append(repIns);
@@ -1420,6 +1520,7 @@ final class StructLowering {
             LayoutConstantBuilder layouts,
             SimpleIR ir,
             StructRegistry registry,
+            ClassPathIndex index,
             String methodCtx) {
         if (node == null) {
             return null;
@@ -1428,9 +1529,22 @@ final class StructLowering {
         if (cached != null) {
             return cached;
         }
+        if (node instanceof InitializedNode init) {
+            Node uninit = lowerNode(init.uninitializedNode(), bb, nodeProvs, loweredNodes, replacementSlots,
+                    castSlotTypes, layouts, ir, registry, index, methodCtx);
+            Node inv = lowerNode(init.initInvokeNode(), bb, nodeProvs, loweredNodes, replacementSlots,
+                    castSlotTypes, layouts, ir, registry, index, methodCtx);
+            if ((uninit != init.uninitializedNode() || inv != init.initInvokeNode())
+                    && inv instanceof InvokeInstructionNode invNode) {
+                InitializedNode updated = new InitializedNode(init.location(), init.type(), uninit, invNode);
+                loweredNodes.put(node, updated);
+                return updated;
+            }
+            return node;
+        }
         if (node instanceof InstructionNode ins) {
             Node lowered = lowerInstruction(ins, bb, nodeProvs, loweredNodes, replacementSlots,
-                    castSlotTypes, layouts, ir, registry, methodCtx);
+                    castSlotTypes, layouts, ir, registry, index, methodCtx);
             loweredNodes.put(node, lowered);
             return lowered;
         }
@@ -1470,6 +1584,7 @@ final class StructLowering {
             LayoutConstantBuilder layouts,
             SimpleIR ir,
             StructRegistry registry,
+            ClassPathIndex index,
             String methodCtx) {
         return switch (ins) {
             case LoadInstructionNode li -> {
@@ -1478,7 +1593,7 @@ final class StructLowering {
             }
             case StoreInstructionNode si -> {
                 Node val = lowerNode(si.valueNode(), bb, nodeProvs, loweredNodes, replacementSlots, castSlotTypes, layouts, ir,
-                        registry, methodCtx);
+                        registry, index, methodCtx);
                 LocalSlot rep = pickSlot(si.slot(), nodeProvs.get(si.valueNode()), replacementSlots, registry);
                 if (rep != si.slot() || val != si.valueNode()) {
                     yield new StoreInstructionNode(si.location(), si.opcode(), rep, val);
@@ -1487,7 +1602,7 @@ final class StructLowering {
             }
             case NewArrayInstructionNode na -> {
                 Node len = lowerNode(na.lengthNode(), bb, nodeProvs, loweredNodes, replacementSlots, castSlotTypes, layouts,
-                        ir, registry, methodCtx);
+                        ir, registry, index, methodCtx);
                 ClassDesc leaf = leafComponent(na.arrayType().classDesc());
                 if (registry.find(leaf).isPresent()) {
                     int rank = arrayRank(na.arrayType().classDesc());
@@ -1497,7 +1612,7 @@ final class StructLowering {
             }
             case NewMultiArrayInstructionNode nma -> {
                 List<Node> dims = lowerList(nma.dimensionNodes(), bb, nodeProvs, loweredNodes, replacementSlots,
-                        castSlotTypes, layouts, ir, registry, methodCtx);
+                        castSlotTypes, layouts, ir, registry, index, methodCtx);
                 ClassDesc leaf = leafComponent(nma.arrayDesc());
                 if (registry.find(leaf).isPresent()) {
                     int rank = arrayRank(nma.arrayDesc());
@@ -1513,10 +1628,10 @@ final class StructLowering {
                 if (tc.isCheckCast() && tc.targetNode() instanceof InvokeInstructionNode ii && CD_FFM.equals(ii.owner())
                         && ("allocate".equals(ii.name()) || "as".equals(ii.name()))) {
                     yield lowerFfmCast(ii, tc, bb, nodeProvs, loweredNodes, replacementSlots, castSlotTypes, layouts, ir,
-                            registry, methodCtx);
+                            registry, index, methodCtx);
                 }
                 Node inner = lowerNode(tc.targetNode(), bb, nodeProvs, loweredNodes, replacementSlots, castSlotTypes, layouts,
-                        ir, registry, methodCtx);
+                        ir, registry, index, methodCtx);
                 if (tc.isCheckCast() && isStructOrStructArray(tc.targetClass(), registry)) {
                     // Provenance-verified struct/array cast is erased
                     yield inner;
@@ -1531,33 +1646,33 @@ final class StructLowering {
                     yield null;
                 }
                 yield lowerInvoke(ii, bb, nodeProvs, loweredNodes, replacementSlots, castSlotTypes,
-                        layouts, ir, registry, methodCtx);
+                        layouts, ir, registry, index, methodCtx);
             }
             case FieldInstructionNode fi -> lowerField(fi, bb, nodeProvs, loweredNodes, replacementSlots, castSlotTypes,
-                    layouts, ir, registry);
+                    layouts, ir, registry, index);
             case ArrayLengthInstructionNode al -> lowerArrayLength(al, bb, nodeProvs, loweredNodes, replacementSlots,
-                    castSlotTypes, layouts, ir, registry, methodCtx);
+                    castSlotTypes, layouts, ir, registry, index, methodCtx);
             case ArrayLoadInstructionNode al -> lowerArrayLoad(al, bb, nodeProvs, loweredNodes, replacementSlots,
-                    castSlotTypes, layouts, ir, registry, methodCtx);
+                    castSlotTypes, layouts, ir, registry, index, methodCtx);
             case ArrayStoreInstructionNode as -> lowerArrayStore(as, bb, nodeProvs, loweredNodes, replacementSlots,
-                    castSlotTypes, layouts, ir, registry, methodCtx);
+                    castSlotTypes, layouts, ir, registry, index, methodCtx);
             case BranchInstructionNode bi -> lowerBranch(bi, bb, nodeProvs, loweredNodes, replacementSlots,
-                    castSlotTypes, layouts, ir, registry, methodCtx);
+                    castSlotTypes, layouts, ir, registry, index, methodCtx);
             case GotoInstructionNode gi -> {
                 Map<StackSlot, Node> args = lowerMap(gi.targetArgs(), bb, nodeProvs, loweredNodes, replacementSlots,
-                        castSlotTypes, layouts, ir, registry, methodCtx);
+                        castSlotTypes, layouts, ir, registry, index, methodCtx);
                 yield args == gi.targetArgs() ? gi
                         : new GotoInstructionNode(gi.location(), gi.opcode(), gi.targetBlock(), args);
             }
             case TableSwitchInstructionNode sw -> {
                 Node key = lowerNode(sw.keyNode(), bb, nodeProvs, loweredNodes, replacementSlots, castSlotTypes, layouts, ir,
-                        registry, methodCtx);
+                        registry, index, methodCtx);
                 Map<StackSlot, Node> defArgs = lowerMap(sw.defaultArgs(), bb, nodeProvs, loweredNodes, replacementSlots,
-                        castSlotTypes, layouts, ir, registry, methodCtx);
+                        castSlotTypes, layouts, ir, registry, index, methodCtx);
                 List<SwitchCase> newCases = new ArrayList<>(sw.cases().size());
                 for (SwitchCase sc : sw.cases()) {
                     Map<StackSlot, Node> cArgs = lowerMap(sc.targetArgs(), bb, nodeProvs, loweredNodes, replacementSlots,
-                            castSlotTypes, layouts, ir, registry, methodCtx);
+                            castSlotTypes, layouts, ir, registry, index, methodCtx);
                     newCases.add(new SwitchCase(sc.caseValue(), sc.targetBlock(), cArgs));
                 }
                 yield new TableSwitchInstructionNode(sw.location(), key, sw.lowValue(), sw.highValue(), sw.defaultBlock(),
@@ -1565,60 +1680,60 @@ final class StructLowering {
             }
             case LookupSwitchInstructionNode sw -> {
                 Node key = lowerNode(sw.keyNode(), bb, nodeProvs, loweredNodes, replacementSlots, castSlotTypes, layouts, ir,
-                        registry, methodCtx);
+                        registry, index, methodCtx);
                 Map<StackSlot, Node> defArgs = lowerMap(sw.defaultArgs(), bb, nodeProvs, loweredNodes, replacementSlots,
-                        castSlotTypes, layouts, ir, registry, methodCtx);
+                        castSlotTypes, layouts, ir, registry, index, methodCtx);
                 List<SwitchCase> newCases = new ArrayList<>(sw.cases().size());
                 for (SwitchCase sc : sw.cases()) {
                     Map<StackSlot, Node> cArgs = lowerMap(sc.targetArgs(), bb, nodeProvs, loweredNodes, replacementSlots,
-                            castSlotTypes, layouts, ir, registry, methodCtx);
+                            castSlotTypes, layouts, ir, registry, index, methodCtx);
                     newCases.add(new SwitchCase(sc.caseValue(), sc.targetBlock(), cArgs));
                 }
                 yield new LookupSwitchInstructionNode(sw.location(), key, sw.defaultBlock(), defArgs, newCases);
             }
             case ReturnInstructionNode ri -> {
                 Node rv = lowerNode(ri.returnValueNode(), bb, nodeProvs, loweredNodes, replacementSlots, castSlotTypes,
-                        layouts, ir, registry, methodCtx);
+                        layouts, ir, registry, index, methodCtx);
                 yield rv != ri.returnValueNode() ? new ReturnInstructionNode(ri.location(), ri.opcode(), rv) : ri;
             }
             case ConvertInstructionNode ci -> {
                 Node op = lowerNode(ci.operandNode(), bb, nodeProvs, loweredNodes, replacementSlots, castSlotTypes,
-                        layouts, ir, registry, methodCtx);
+                        layouts, ir, registry, index, methodCtx);
                 yield op != ci.operandNode()
                         ? new ConvertInstructionNode(ci.location(), ci.opcode(), ci.fromType(), ci.toType(), op)
                         : ci;
             }
             case io.smallrye.simple_ir.node.BinaryOperatorInstructionNode bo -> {
                 Node l = lowerNode(bo.leftNode(), bb, nodeProvs, loweredNodes, replacementSlots, castSlotTypes,
-                        layouts, ir, registry, methodCtx);
+                        layouts, ir, registry, index, methodCtx);
                 Node r = lowerNode(bo.rightNode(), bb, nodeProvs, loweredNodes, replacementSlots, castSlotTypes,
-                        layouts, ir, registry, methodCtx);
+                        layouts, ir, registry, index, methodCtx);
                 yield (l != bo.leftNode() || r != bo.rightNode())
                         ? new io.smallrye.simple_ir.node.BinaryOperatorInstructionNode(bo.location(), bo.opcode(), l, r)
                         : bo;
             }
             case io.smallrye.simple_ir.node.UnaryOperatorInstructionNode uo -> {
                 Node op = lowerNode(uo.operandNode(), bb, nodeProvs, loweredNodes, replacementSlots, castSlotTypes,
-                        layouts, ir, registry, methodCtx);
+                        layouts, ir, registry, index, methodCtx);
                 yield op != uo.operandNode()
                         ? new io.smallrye.simple_ir.node.UnaryOperatorInstructionNode(uo.location(), uo.opcode(), op)
                         : uo;
             }
             case io.smallrye.simple_ir.node.ThrowInstructionNode ti -> {
                 Node ex = lowerNode(ti.exceptionNode(), bb, nodeProvs, loweredNodes, replacementSlots, castSlotTypes,
-                        layouts, ir, registry, methodCtx);
+                        layouts, ir, registry, index, methodCtx);
                 yield ex != ti.exceptionNode() ? new io.smallrye.simple_ir.node.ThrowInstructionNode(ti.location(), ex) : ti;
             }
             case io.smallrye.simple_ir.node.MonitorInstructionNode mi -> {
                 Node obj = lowerNode(mi.objectNode(), bb, nodeProvs, loweredNodes, replacementSlots, castSlotTypes,
-                        layouts, ir, registry, methodCtx);
+                        layouts, ir, registry, index, methodCtx);
                 yield obj != mi.objectNode()
                         ? new io.smallrye.simple_ir.node.MonitorInstructionNode(mi.location(), mi.opcode(), obj)
                         : mi;
             }
             case InvokeDynamicInstructionNode idi -> {
                 List<Node> args = lowerList(idi.arguments(), bb, nodeProvs, loweredNodes, replacementSlots, castSlotTypes,
-                        layouts, ir, registry, methodCtx);
+                        layouts, ir, registry, index, methodCtx);
                 yield args.equals(idi.arguments()) ? idi
                         : new InvokeDynamicInstructionNode(idi.location(), idi.name(), idi.methodType(),
                                 idi.bootstrapMethod(), idi.bootstrapArgs(), args);
@@ -1638,10 +1753,11 @@ final class StructLowering {
             LayoutConstantBuilder layouts,
             SimpleIR ir,
             StructRegistry registry,
+            ClassPathIndex index,
             String methodCtx) {
         Location loc = ii.location();
         List<Node> args = lowerList(ii.arguments(), bb, nodeProvs, loweredNodes, replacementSlots, castSlotTypes,
-                layouts, ir, registry, methodCtx);
+                layouts, ir, registry, index, methodCtx);
         Provenance prov = nodeProvs.get(tc);
         if (prov == null) {
             prov = inferFfmCastProvenance(ii, tc, castSlotTypes.get(tc), methodCtx, registry, null);
@@ -1714,12 +1830,13 @@ final class StructLowering {
             LayoutConstantBuilder layouts,
             SimpleIR ir,
             StructRegistry registry,
+            ClassPathIndex index,
             String methodCtx) {
         Location loc = ii.location();
         Node recv = lowerNode(ii.receiverNode(), bb, nodeProvs, loweredNodes, replacementSlots, castSlotTypes, layouts, ir,
-                registry, methodCtx);
+                registry, index, methodCtx);
         List<Node> args = lowerList(ii.arguments(), bb, nodeProvs, loweredNodes, replacementSlots, castSlotTypes, layouts, ir,
-                registry, methodCtx);
+                registry, index, methodCtx);
         if (CD_FFM.equals(ii.owner())) {
             String name = ii.name();
             if ("segment".equals(name)) {
@@ -1750,8 +1867,30 @@ final class StructLowering {
                         true, allocatorNode, List.of(layoutNode, countNode));
             }
         }
+        MethodTypeDesc rawMtd = ii.methodType().toMethodTypeDesc();
+        if (hasStructSignature(rawMtd, registry) && isLinkOrDispatchCall(ii, index)) {
+            MethodTypeDesc erasedMtd = eraseStructMethodType(rawMtd, registry);
+            String bridgeName = Generator.erasedBridgeName(ii.name(), rawMtd);
+            return new InvokeInstructionNode(loc, ii.opcode(), ii.owner(), bridgeName,
+                    ir.methodTypeOf(erasedMtd), ii.isInterface(), recv, args);
+        }
+        if (recv == ii.receiverNode() && sameNodes(args, ii.arguments())) {
+            return ii;
+        }
         return new InvokeInstructionNode(loc, ii.opcode(), ii.owner(), ii.name(), ii.methodType(), ii.isInterface(), recv,
                 args);
+    }
+
+    private static boolean sameNodes(List<Node> a, List<Node> b) {
+        if (a.size() != b.size()) {
+            return false;
+        }
+        for (int i = 0; i < a.size(); i++) {
+            if (a.get(i) != b.get(i)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static Node lowerField(
@@ -1763,23 +1902,28 @@ final class StructLowering {
             Map<TypeCheckInstructionNode, JavaType> castSlotTypes,
             LayoutConstantBuilder layouts,
             SimpleIR ir,
-            StructRegistry registry) {
+            StructRegistry registry,
+            ClassPathIndex index) {
         Optional<StructModel> ownerOpt = registry.find(fi.owner());
         if (ownerOpt.isEmpty() || fi.opcode() == Opcode.GETSTATIC || fi.opcode() == Opcode.PUTSTATIC) {
             Node recv = lowerNode(fi.receiverNode(), bb, nodeProvs, loweredNodes, replacementSlots, castSlotTypes, layouts, ir,
-                    registry, "");
+                    registry, index, "");
             Node val = lowerNode(fi.valueNode(), bb, nodeProvs, loweredNodes, replacementSlots, castSlotTypes, layouts, ir,
-                    registry, "");
-            if (recv != fi.receiverNode() || val != fi.valueNode()) {
-                return fi.withReplacedInput(fi.receiverNode(), recv).withReplacedInput(fi.valueNode(), val);
+                    registry, index, "");
+            InstructionNode updated = fi;
+            if (fi.receiverNode() != null && recv != fi.receiverNode()) {
+                updated = updated.withReplacedInput(fi.receiverNode(), recv);
             }
-            return fi;
+            if (fi.valueNode() != null && val != fi.valueNode()) {
+                updated = updated.withReplacedInput(fi.valueNode(), val);
+            }
+            return updated;
         }
         Location loc = fi.location();
         StructModel model = ownerOpt.get();
         StructModel.MemberModel member = model.member(fi.name());
         Node recv = lowerNode(fi.receiverNode(), bb, nodeProvs, loweredNodes, replacementSlots, castSlotTypes, layouts, ir,
-                registry, "");
+                registry, index, "");
 
         if (fi.opcode() == Opcode.GETFIELD) {
             return switch (member.kind()) {
@@ -1849,7 +1993,7 @@ final class StructLowering {
 
         // PUTFIELD
         Node val = lowerNode(fi.valueNode(), bb, nodeProvs, loweredNodes, replacementSlots, castSlotTypes, layouts, ir,
-                registry, "");
+                registry, index, "");
         return switch (member.kind()) {
             case PRIMITIVE, ENUM, STRING, MEMORY_SEGMENT -> new InvokeDynamicInstructionNode(
                     loc,
@@ -1897,10 +2041,11 @@ final class StructLowering {
             LayoutConstantBuilder layouts,
             SimpleIR ir,
             StructRegistry registry,
+            ClassPathIndex index,
             String methodCtx) {
         Provenance ap = nodeProvs.get(al.arrayNode());
         Node arr = lowerNode(al.arrayNode(), bb, nodeProvs, loweredNodes, replacementSlots, castSlotTypes, layouts, ir,
-                registry, methodCtx);
+                registry, index, methodCtx);
         if (ap instanceof Provenance.NativeArray na) {
             return intConst(al.location(), (int) na.spec().remainingLengths()[0]);
         }
@@ -1917,15 +2062,27 @@ final class StructLowering {
             LayoutConstantBuilder layouts,
             SimpleIR ir,
             StructRegistry registry,
+            ClassPathIndex index,
             String methodCtx) {
         Location loc = al.location();
         Provenance ap = nodeProvs.get(al.arrayNode());
         Node arr = lowerNode(al.arrayNode(), bb, nodeProvs, loweredNodes, replacementSlots, castSlotTypes, layouts, ir,
-                registry, methodCtx);
+                registry, index, methodCtx);
         Node idx = lowerNode(al.indexNode(), bb, nodeProvs, loweredNodes, replacementSlots, castSlotTypes, layouts, ir,
-                registry, methodCtx);
+                registry, index, methodCtx);
         if (ap instanceof Provenance.HeapArray ha && registry.find(ha.leafType()).isPresent()) {
-            return new ArrayLoadInstructionNode(loc, Opcode.AALOAD, arr, idx);
+            InstructionNode load = new ArrayLoadInstructionNode(loc, Opcode.AALOAD, arr, idx);
+            if (ha.rank() == 1) {
+                bb.append(load);
+                StructModel target = registry.find(ha.leafType()).orElseThrow();
+                InstructionNode targetLayout = requireLayoutNode(loc, target, layouts, ir);
+                bb.append(targetLayout);
+                return new InvokeInstructionNode(
+                        loc, Opcode.INVOKESTATIC, LayoutConstantBuilder.CD_Bootstraps, "reinterpretStruct",
+                        ir.methodTypeOf(MethodTypeDesc.of(CD_MemorySegment, CD_MemorySegment, CD_MemoryLayout)),
+                        false, null, List.of(load, targetLayout));
+            }
+            return load;
         }
         if (ap instanceof Provenance.NativeArray na) {
             NativeArraySpec spec = na.spec();
@@ -2001,15 +2158,16 @@ final class StructLowering {
             LayoutConstantBuilder layouts,
             SimpleIR ir,
             StructRegistry registry,
+            ClassPathIndex index,
             String methodCtx) {
         Location loc = as.location();
         Provenance ap = nodeProvs.get(as.arrayNode());
         Node arr = lowerNode(as.arrayNode(), bb, nodeProvs, loweredNodes, replacementSlots, castSlotTypes, layouts, ir,
-                registry, methodCtx);
+                registry, index, methodCtx);
         Node idx = lowerNode(as.indexNode(), bb, nodeProvs, loweredNodes, replacementSlots, castSlotTypes, layouts, ir,
-                registry, methodCtx);
+                registry, index, methodCtx);
         Node val = lowerNode(as.valueNode(), bb, nodeProvs, loweredNodes, replacementSlots, castSlotTypes, layouts, ir,
-                registry, methodCtx);
+                registry, index, methodCtx);
         if (ap instanceof Provenance.HeapArray ha && registry.find(ha.leafType()).isPresent()) {
             return new ArrayStoreInstructionNode(loc, Opcode.AASTORE, arr, idx, val);
         }
@@ -2063,20 +2221,21 @@ final class StructLowering {
             LayoutConstantBuilder layouts,
             SimpleIR ir,
             StructRegistry registry,
+            ClassPathIndex index,
             String methodCtx) {
         Location loc = bi.location();
         Provenance lp = nodeProvs.get(bi.leftNode());
         Provenance rp = bi.isTwoOperand() ? nodeProvs.get(bi.rightNode()) : null;
         Node left = lowerNode(bi.leftNode(), bb, nodeProvs, loweredNodes, replacementSlots, castSlotTypes, layouts, ir,
-                registry, methodCtx);
+                registry, index, methodCtx);
         Node right = bi.isTwoOperand()
                 ? lowerNode(bi.rightNode(), bb, nodeProvs, loweredNodes, replacementSlots, castSlotTypes, layouts, ir,
-                        registry, methodCtx)
+                        registry, index, methodCtx)
                 : null;
         Map<StackSlot, Node> targetArgs = lowerMap(bi.targetArgs(), bb, nodeProvs, loweredNodes, replacementSlots,
-                castSlotTypes, layouts, ir, registry, methodCtx);
+                castSlotTypes, layouts, ir, registry, index, methodCtx);
         Map<StackSlot, Node> elseArgs = lowerMap(bi.elseArgs(), bb, nodeProvs, loweredNodes, replacementSlots,
-                castSlotTypes, layouts, ir, registry, methodCtx);
+                castSlotTypes, layouts, ir, registry, index, methodCtx);
 
         if ((bi.opcode() == Opcode.IFNULL || bi.opcode() == Opcode.IFNONNULL) && isStructOrNative(lp)) {
             InstructionNode isNullCall = new InvokeInstructionNode(
@@ -2126,6 +2285,7 @@ final class StructLowering {
             LayoutConstantBuilder layouts,
             SimpleIR ir,
             StructRegistry registry,
+            ClassPathIndex index,
             String methodCtx) {
         if (nodes.isEmpty()) {
             return nodes;
@@ -2133,7 +2293,7 @@ final class StructLowering {
         List<Node> out = new ArrayList<>(nodes.size());
         for (Node n : nodes) {
             out.add(lowerNode(n, bb, nodeProvs, loweredNodes, replacementSlots, castSlotTypes, layouts, ir, registry,
-                    methodCtx));
+                    index, methodCtx));
         }
         return List.copyOf(out);
     }
@@ -2148,6 +2308,7 @@ final class StructLowering {
             LayoutConstantBuilder layouts,
             SimpleIR ir,
             StructRegistry registry,
+            ClassPathIndex index,
             String methodCtx) {
         if (map == null || map.isEmpty()) {
             return map;
@@ -2156,7 +2317,7 @@ final class StructLowering {
         boolean changed = false;
         for (Map.Entry<StackSlot, Node> e : map.entrySet()) {
             Node n = lowerNode(e.getValue(), bb, nodeProvs, loweredNodes, replacementSlots, castSlotTypes, layouts, ir,
-                    registry, methodCtx);
+                    registry, index, methodCtx);
             if (n != e.getValue()) {
                 changed = true;
             }

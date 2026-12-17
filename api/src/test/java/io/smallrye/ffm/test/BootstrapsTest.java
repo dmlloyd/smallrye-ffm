@@ -8,6 +8,7 @@ import java.lang.foreign.Arena;
 import java.lang.foreign.Linker;
 import java.lang.foreign.MemoryLayout;
 import java.lang.foreign.MemorySegment;
+import java.lang.foreign.SegmentAllocator;
 import java.lang.foreign.SequenceLayout;
 import java.lang.foreign.StructLayout;
 import java.lang.foreign.SymbolLookup;
@@ -323,6 +324,57 @@ public final class BootstrapsTest {
         InvocationTargetException ite2 = assertThrows(InvocationTargetException.class,
                 () -> FFM.class.getDeclaredMethod("allocateInts", long.class).invoke(null, 4L));
         assertInstanceOf(UnsupportedOperationException.class, ite2.getCause());
+    }
+
+    @Test
+    public void testDowncallGroupLayouts() throws Throwable {
+        assumeTrue(BootstrapsTest.class.getModule().isNativeAccessEnabled());
+        StructLayout pairLayout = Bootstraps.naturalStructLayout(lookup(), "pair", StructLayout.class,
+                Bootstraps.storageLayout(lookup(), "a", ValueLayout.class, "s32"),
+                Bootstraps.storageLayout(lookup(), "b", ValueLayout.class, "s64"));
+
+        // Upcall stub: (pair) -> pair (with a+1, b+2)
+        MethodHandle upTarget = lookup().findStatic(BootstrapsTest.class, "bumpPairUpcall",
+                MethodType.methodType(MemorySegment.class, MemorySegment.class));
+        MemorySegment fn = java.lang.foreign.Linker.nativeLinker().upcallStub(
+                upTarget,
+                java.lang.foreign.FunctionDescriptor.of(pairLayout, pairLayout),
+                Arena.ofAuto());
+
+        MethodHandle downcall = Bootstraps.downcall(lookup(), "(G)G",
+                MethodType.methodType(MemorySegment.class, MemorySegment.class,
+                        SegmentAllocator.class, MemorySegment.class),
+                pairLayout, pairLayout).getTarget();
+
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment in = arena.allocate(pairLayout);
+            in.set(ValueLayout.JAVA_INT, 0L, 10);
+            in.set(ValueLayout.JAVA_LONG, 8L, 100L);
+            MemorySegment out = (MemorySegment) downcall.invokeExact(fn, (SegmentAllocator) arena, in);
+            assertEquals(11, out.get(ValueLayout.JAVA_INT, 0L));
+            assertEquals(102L, out.get(ValueLayout.JAVA_LONG, 8L));
+        }
+
+        // Null GroupLayout (unsupported platform) throws UnsupportedOperationException on invocation
+        MethodHandle unsupported = Bootstraps.downcall(lookup(), "(G)V",
+                MethodType.methodType(void.class, MemorySegment.class, MemorySegment.class),
+                new MemoryLayout[] { null }).getTarget();
+        assertThrows(UnsupportedOperationException.class, () -> {
+            unsupported.invokeExact(MemorySegment.NULL, MemorySegment.NULL);
+        });
+    }
+
+    @SuppressWarnings("unused")
+    private static MemorySegment bumpPair(SegmentAllocator alloc, MemorySegment in) {
+        MemorySegment out = alloc.allocate(in.byteSize(), 8L);
+        out.set(ValueLayout.JAVA_INT, 0L, in.get(ValueLayout.JAVA_INT, 0L) + 1);
+        out.set(ValueLayout.JAVA_LONG, 8L, in.get(ValueLayout.JAVA_LONG, 8L) + 2L);
+        return out;
+    }
+
+    @SuppressWarnings("unused")
+    private static MemorySegment bumpPairUpcall(MemorySegment in) {
+        return bumpPair(Arena.ofAuto(), in);
     }
 
     @Test

@@ -39,6 +39,13 @@ final class ClassPathIndex implements ClassHierarchyResolver, AutoCloseable {
     }
 
     /**
+     * {@return an empty classpath index}
+     */
+    static ClassPathIndex empty() {
+        return new ClassPathIndex(List.of());
+    }
+
+    /**
      * Build a classpath index over {@code classesDirectory} and {@code classpathElements}.
      *
      * @param classesDirectory the project output classes directory (may be {@code null})
