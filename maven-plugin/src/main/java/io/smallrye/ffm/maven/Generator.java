@@ -526,7 +526,8 @@ public final class Generator {
                 throw new IllegalArgumentException("Native method " + methodName(cm, mm)
                         + ": @Capture requires at least one capture flag or error consumer");
             }
-            if (compilers.allocatorStep == null) {
+            if (compilers.captureStep instanceof AllocatedCaptureStep
+                    && (compilers.allocatorStep == null || compilers.allocatorStep instanceof OnDemandArenaStep)) {
                 compilers.allocatorStep = new AlwaysArenaStep();
             }
             steps.add(insertionPoint, compilers.captureStep);
