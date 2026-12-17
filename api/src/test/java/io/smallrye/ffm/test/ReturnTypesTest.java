@@ -34,6 +34,14 @@ public final class ReturnTypesTest {
     }
 
     @Test
+    public void testSizeTReturn() {
+        assumeTrue(BootstrapsTest.class.getModule().isNativeAccessEnabled());
+        assertEquals(5L, strlen("hello"));
+        assertEquals(0L, strlen(""));
+        assertEquals(5, strlenInt("hello"));
+    }
+
+    @Test
     public void testStdcLongLongReturn() throws Throwable {
         assumeTrue(BootstrapsTest.class.getModule().isNativeAccessEnabled());
         assertEquals(123, atoll("123"));
@@ -118,6 +126,12 @@ public final class ReturnTypesTest {
 
     @Link
     private static native @As(stdc_unsigned_long) long strtoul(String numberString, @Out MemorySegment endPtr, int base);
+
+    @Link
+    private static native @As(size_t) long strlen(String str);
+
+    @Link(name = "strlen")
+    private static native @As(uintptr) int strlenInt(String str);
 
     @Link
     private static native @As(stdc_long_long) long atoll(String numberString);
