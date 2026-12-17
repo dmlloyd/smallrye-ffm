@@ -37,6 +37,12 @@ public final class UnsupportedTypeTest {
     private static final Annotation DISPATCH = Annotation.of(ClassDesc.of("io.smallrye.ffm.Dispatch"));
     private static final Annotation IN = Annotation.of(ClassDesc.of("io.smallrye.ffm.In"));
     private static final Annotation OUT = Annotation.of(ClassDesc.of("io.smallrye.ffm.Out"));
+    private static final Annotation VARIADIC = Annotation.of(ClassDesc.of("io.smallrye.ffm.Variadic"));
+    private static final Annotation CAPTURE = Annotation.of(ClassDesc.of("io.smallrye.ffm.Capture"));
+    private static final ClassDesc CD_ARENA = ClassDesc.of("java.lang.foreign.Arena");
+    private static final ClassDesc CD_SEGMENT_ALLOCATOR = ClassDesc.of("java.lang.foreign.SegmentAllocator");
+    private static final ClassDesc CD_MEMORY_SEGMENT = ClassDesc.of("java.lang.foreign.MemorySegment");
+    private static final ClassDesc CD_ERRNO_CONSUMER = ClassDesc.of("io.smallrye.ffm.ErrnoConsumer");
     private static final ClassDesc CD_AS = ClassDesc.of("io.smallrye.ffm.As");
     private static final ClassDesc CD_AS_TYPE = ClassDesc.of("io.smallrye.ffm.AsType");
 
@@ -151,6 +157,38 @@ public final class UnsupportedTypeTest {
     @Test
     public void testVoidAsTypeOnVoidReturnIsAccepted() throws Exception {
         writeNative(List.of(LINK, as("void_")), "goodVoidReturnAs", MethodTypeDesc.of(CD_void), List.of());
+        transform();
+    }
+
+    @Test
+    public void testMultipleArenaParametersAreRejected() throws Exception {
+        writeNative("dupArena", MethodTypeDesc.of(CD_void, CD_ARENA, CD_SEGMENT_ALLOCATOR), List.of());
+        assertThrows(MojoFailureException.class, this::transform);
+    }
+
+    @Test
+    public void testVariadicOnNonNativeParameterIsRejected() throws Exception {
+        writeNative("varArena", MethodTypeDesc.of(CD_void, CD_ARENA), List.of(List.of(VARIADIC)));
+        assertThrows(MojoFailureException.class, this::transform);
+
+        writeNative("varErrno", MethodTypeDesc.of(CD_void, CD_ERRNO_CONSUMER), List.of(List.of(VARIADIC)));
+        assertThrows(MojoFailureException.class, this::transform);
+
+        writeNative("varCapture", MethodTypeDesc.of(CD_void, CD_MEMORY_SEGMENT, CD_ERRNO_CONSUMER),
+                List.of(List.of(CAPTURE, VARIADIC), List.of()));
+        assertThrows(MojoFailureException.class, this::transform);
+    }
+
+    @Test
+    public void testCaptureWithNoFlagsOrConsumersIsRejected() throws Exception {
+        writeNative("emptyCapture", MethodTypeDesc.of(CD_void, CD_MEMORY_SEGMENT), List.of(List.of(CAPTURE)));
+        assertThrows(MojoFailureException.class, this::transform);
+    }
+
+    @Test
+    public void testCaptureWithConsumerAndNoFlagsIsAccepted() throws Exception {
+        writeNative("captureWithConsumer", MethodTypeDesc.of(CD_void, CD_MEMORY_SEGMENT, CD_ERRNO_CONSUMER),
+                List.of(List.of(CAPTURE), List.of()));
         transform();
     }
 

@@ -397,8 +397,9 @@ public final class Generator {
                     }
                 }
             }
+            String paramDesc = mtd.parameterType(i).descriptorString();
             if (dispatch && i == 0) {
-                if (mtd.parameterType(i).descriptorString().equals("Ljava/lang/foreign/MemorySegment;")) {
+                if (paramDesc.equals("Ljava/lang/foreign/MemorySegment;")) {
                     steps.add(new UserSymbolStep(i));
                     slot++;
                     continue;
@@ -406,14 +407,51 @@ public final class Generator {
                     throw firstDispatchArgViolation();
                 }
             }
-            if (capture == i) {
-                if (mtd.parameterType(i).descriptorString().equals("Ljava/lang/foreign/MemorySegment;")) {
-                    compilers.captureStep = new UserProvidedCaptureStep(compilers, slot++);
-                    continue;
-                } else {
-                    throw new IllegalArgumentException(
-                            "Invalid type for capture parameter (must be interface java.lang.foreign.MemorySegment");
+            if (capture == i || isNonNativeParameter(paramDesc)) {
+                if (variadic == i) {
+                    throw new IllegalArgumentException(parameterName(cm, mm, i) + " cannot be annotated with @Variadic");
                 }
+                if (capture == i) {
+                    if (paramDesc.equals("Ljava/lang/foreign/MemorySegment;")) {
+                        compilers.captureStep = new UserProvidedCaptureStep(compilers, slot++);
+                        continue;
+                    } else {
+                        throw new IllegalArgumentException(
+                                "Invalid type for capture parameter (must be interface java.lang.foreign.MemorySegment");
+                    }
+                }
+                switch (paramDesc) {
+                    case "Ljava/lang/foreign/SegmentAllocator;", "Ljava/lang/foreign/Arena;" -> {
+                        if (compilers.allocatorStep instanceof UserSuppliedSegmentAllocatorStep) {
+                            throw new IllegalArgumentException(
+                                    parameterName(cm, mm, i) + ": multiple Arena/SegmentAllocator parameters are not allowed");
+                        }
+                        compilers.allocatorStep = new UserSuppliedSegmentAllocatorStep(slot);
+                    }
+                    case "Lio/smallrye/ffm/ErrnoConsumer;" -> {
+                        if (compilers.captureStep == null) {
+                            compilers.captureStep = new AllocatedCaptureStep(compilers);
+                        }
+                        compilers.errno = true;
+                        steps.add(new ErrnoConsumerStep(compilers, slot));
+                    }
+                    case "Lio/smallrye/ffm/LastErrorConsumer;" -> {
+                        if (compilers.captureStep == null) {
+                            compilers.captureStep = new AllocatedCaptureStep(compilers);
+                        }
+                        compilers.lastError = true;
+                        steps.add(new LastErrorConsumerStep(compilers, slot));
+                    }
+                    case "Lio/smallrye/ffm/WSALastErrorConsumer;" -> {
+                        if (compilers.captureStep == null) {
+                            compilers.captureStep = new AllocatedCaptureStep(compilers);
+                        }
+                        compilers.wsaLastError = true;
+                        steps.add(new WSALastErrorConsumerStep(compilers, slot));
+                    }
+                }
+                slot++;
+                continue;
             }
             boolean inOutDefault = !in && !out;
             if (inOutDefault) {
@@ -422,8 +460,8 @@ public final class Generator {
             if (variadic == i) {
                 steps.add(new VariadicMarkerStep());
             }
-            // now examine the parameter itself
-            switch (mtd.parameterType(i).descriptorString()) {
+            // now examine the native parameter itself
+            switch (paramDesc) {
                 case "[B", "[C", "[D", "[F", "[I", "[J", "[S" -> {
                     if (heap) {
                         steps.add(new SimpleArgumentStep(mtd.parameterType(i), asType, slot));
@@ -469,32 +507,6 @@ public final class Generator {
                     }
                     steps.add(new StringArgumentStep(compilers, slot, charset));
                 }
-                case "Ljava/lang/foreign/SegmentAllocator;", "Ljava/lang/foreign/Arena;" -> {
-                    if (!(compilers.allocatorStep instanceof UserSuppliedSegmentAllocatorStep)) {
-                        compilers.allocatorStep = new UserSuppliedSegmentAllocatorStep(slot);
-                    }
-                }
-                case "Lio/smallrye/ffm/ErrnoConsumer;" -> {
-                    if (compilers.captureStep == null) {
-                        compilers.captureStep = new AllocatedCaptureStep(compilers);
-                    }
-                    compilers.errno = true;
-                    steps.add(new ErrnoConsumerStep(compilers, slot));
-                }
-                case "Lio/smallrye/ffm/LastErrorConsumer;" -> {
-                    if (compilers.captureStep == null) {
-                        compilers.captureStep = new AllocatedCaptureStep(compilers);
-                    }
-                    compilers.lastError = true;
-                    steps.add(new LastErrorConsumerStep(compilers, slot));
-                }
-                case "Lio/smallrye/ffm/WSALastErrorConsumer;" -> {
-                    if (compilers.captureStep == null) {
-                        compilers.captureStep = new AllocatedCaptureStep(compilers);
-                    }
-                    compilers.wsaLastError = true;
-                    steps.add(new WSALastErrorConsumerStep(compilers, slot));
-                }
                 default -> {
                     if (!isSupportedSimpleType(mtd.parameterType(i))) {
                         throw unsupportedParameter(cm, mm, i, "it cannot be mapped to a C type");
@@ -508,6 +520,10 @@ public final class Generator {
             steps.add(new VariadicMarkerStep());
         }
         if (compilers.captureStep != null) {
+            if (!(compilers.errno || compilers.lastError || compilers.wsaLastError)) {
+                throw new IllegalArgumentException("Native method " + methodName(cm, mm)
+                        + ": @Capture requires at least one capture flag or error consumer");
+            }
             if (compilers.allocatorStep == null) {
                 compilers.allocatorStep = new AlwaysArenaStep();
             }
@@ -680,6 +696,16 @@ public final class Generator {
         } else {
             return type.packageName() + "." + type.displayName();
         }
+    }
+
+    private static boolean isNonNativeParameter(String paramDesc) {
+        return switch (paramDesc) {
+            case "Ljava/lang/foreign/SegmentAllocator;", "Ljava/lang/foreign/Arena;",
+                    "Lio/smallrye/ffm/ErrnoConsumer;", "Lio/smallrye/ffm/LastErrorConsumer;",
+                    "Lio/smallrye/ffm/WSALastErrorConsumer;" ->
+                true;
+            default -> false;
+        };
     }
 
     private static IllegalArgumentException firstDispatchArgViolation() {
