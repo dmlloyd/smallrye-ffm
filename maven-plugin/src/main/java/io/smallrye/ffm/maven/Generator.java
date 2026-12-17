@@ -565,7 +565,7 @@ public final class Generator {
                             if (subValue instanceof AnnotationValue.OfAnnotation oa2) {
                                 Annotation subAnnotation = oa2.annotation();
                                 switch (subAnnotation.className().stringValue()) {
-                                    case "Lio/smallrye/ffm/Lib;" -> libs.addAll(readLibAnnotation(annotation));
+                                    case "Lio/smallrye/ffm/Lib;" -> libs.addAll(readLibAnnotation(subAnnotation));
                                 }
                             }
                         }
