@@ -1502,7 +1502,7 @@ public final class Generator {
                 b1.aload(slot);
                 //    default MemorySegment allocateFrom(String str) {
                 //    default MemorySegment allocateFrom(String str, Charset charset) {
-                if (charset == null || charset.equalsIgnoreCase("utf-8") || charset.equalsIgnoreCase("utf_8")) {
+                if (isUtf8(charset)) {
                     b1.invokeinterface(CD_SegmentAllocator, "allocateFrom", MethodTypeDesc.of(CD_MemorySegment, CD_String));
                 } else {
                     b1.loadConstant(
@@ -1727,7 +1727,7 @@ public final class Generator {
         }
 
         private void loadCharset(final CodeBuilder b) {
-            if (charset == null) {
+            if (isUtf8(charset)) {
                 b.getstatic(CD_StandardCharsets, "UTF_8", CD_Charset);
             } else {
                 b.loadConstant(DynamicConstantDesc.ofNamed(CD_Bootstraps_charset, charset, CD_Charset));
@@ -1806,8 +1806,12 @@ public final class Generator {
                 b1.loadConstant(Long.MAX_VALUE);
                 b1.invokeinterface(CD_MemorySegment, "reinterpret", MethodTypeDesc.of(CD_MemorySegment, CD_long));
                 b1.lconst_0();
-                loadCharset(b1);
-                b1.invokeinterface(CD_MemorySegment, "getString", MethodTypeDesc.of(CD_String, CD_long, CD_Charset));
+                if (isUtf8(charset)) {
+                    b1.invokeinterface(CD_MemorySegment, "getString", MethodTypeDesc.of(CD_String, CD_long));
+                } else {
+                    loadCharset(b1);
+                    b1.invokeinterface(CD_MemorySegment, "getString", MethodTypeDesc.of(CD_String, CD_long, CD_Charset));
+                }
             }, b1 -> {
                 b1.pop();
                 b1.aconst_null();
@@ -1853,7 +1857,7 @@ public final class Generator {
                 b1.loadConstant(Long.MAX_VALUE);
                 b1.invokeinterface(CD_MemorySegment, "reinterpret", MethodTypeDesc.of(CD_MemorySegment, CD_long));
                 b1.lconst_0();
-                if (charset == null) {
+                if (isUtf8(charset)) {
                     b1.invokeinterface(CD_MemorySegment, "getString", MethodTypeDesc.of(CD_String, CD_long));
                 } else {
                     b1.loadConstant(
@@ -1869,5 +1873,9 @@ public final class Generator {
                 b1.aconst_null();
             });
         }
+    }
+
+    private static boolean isUtf8(final String charset) {
+        return charset == null || charset.equalsIgnoreCase("utf-8") || charset.equalsIgnoreCase("utf_8");
     }
 }

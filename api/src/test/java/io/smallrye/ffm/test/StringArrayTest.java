@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Test;
 
 import io.smallrye.common.os.OS;
 import io.smallrye.ffm.As;
+import io.smallrye.ffm.AsCharset;
 import io.smallrye.ffm.AsType;
 import io.smallrye.ffm.In;
 import io.smallrye.ffm.Link;
@@ -105,9 +106,33 @@ public final class StringArrayTest {
         assertEquals(-1, getsubopt(option, new String[] { "ro", null, "rw" }, value));
     }
 
+    /**
+     * Explicit {@code "UTF-8"} and {@code "utf_8"} charsets work on {@code String[]} parameters.
+     */
+    @Test
+    public void testExplicitUtf8Charset() {
+        assumeTrue(StringArrayTest.class.getModule().isNativeAccessEnabled());
+        String[] end1 = new String[1];
+        assertEquals(123, strtolUtf8("123héllo", end1, 10));
+        assertArrayEquals(new String[] { "héllo" }, end1);
+
+        String[] end2 = { "ignored" };
+        assertEquals(42, strtolUtf8Underscore("42wörld", end2, 10));
+        assertArrayEquals(new String[] { "wörld" }, end2);
+    }
+
     @Link
     @As(AsType.stdc_long)
     private static native long strtol(String str, @Out String[] endptr, int base);
+
+    @Link(name = "strtol")
+    @As(AsType.stdc_long)
+    private static native long strtolUtf8(@AsCharset("UTF-8") String str, @Out @AsCharset("UTF-8") String[] endptr, int base);
+
+    @Link(name = "strtol")
+    @As(AsType.stdc_long)
+    private static native long strtolUtf8Underscore(@AsCharset("utf_8") String str, @AsCharset("utf_8") String[] endptr,
+            int base);
 
     @Link(name = "strtol")
     @As(AsType.stdc_long)
