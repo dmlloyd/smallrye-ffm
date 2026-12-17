@@ -1641,18 +1641,17 @@ public final class Generator {
 
         void call(final CodeBuilder b0, final List<Step> steps, final int index) {
             b0.block(b1 -> {
-                if (in) {
-                    // Bootstraps.copyStringArrayToNative(allocator, array, charset)
-                    compilers.allocatorStep.loadAllocator(b1);
-                    b1.aload(arraySlot);
-                    loadCharset(b1);
-                    b1.invokestatic(CD_Bootstraps, "copyStringArrayToNative",
-                            MethodTypeDesc.of(CD_MemorySegment, CD_SegmentAllocator, CD_String.arrayType(), CD_Charset));
-                } else {
-                    b1.aload(arraySlot);
-                    b1.ifThenElse(Opcode.IFNONNULL, b2 -> {
+                b1.aload(arraySlot);
+                b1.ifThenElse(Opcode.IFNONNULL, b2 -> {
+                    compilers.allocatorStep.loadAllocator(b2);
+                    if (in) {
+                        // Bootstraps.copyStringArrayToNative(allocator, array, charset)
+                        b2.aload(arraySlot);
+                        loadCharset(b2);
+                        b2.invokestatic(CD_Bootstraps, "copyStringArrayToNative",
+                                MethodTypeDesc.of(CD_MemorySegment, CD_SegmentAllocator, CD_String.arrayType(), CD_Charset));
+                    } else {
                         // allocator.allocate(ADDRESS, array.length).fill(0), so that unset elements are NULL
-                        compilers.allocatorStep.loadAllocator(b2);
                         b2.getstatic(CD_ValueLayout, "ADDRESS", CD_AddressLayout);
                         b2.aload(arraySlot);
                         b2.arraylength();
@@ -1661,11 +1660,11 @@ public final class Generator {
                                 MethodTypeDesc.of(CD_MemorySegment, CD_MemoryLayout, CD_long));
                         b2.iconst_0();
                         b2.invokeinterface(CD_MemorySegment, "fill", MethodTypeDesc.of(CD_MemorySegment, CD_byte));
-                    }, b2 -> {
-                        // a null array is passed as NULL
-                        b2.getstatic(CD_MemorySegment, "NULL", CD_MemorySegment);
-                    });
-                }
+                    }
+                }, b2 -> {
+                    // a null array is passed as NULL, without loading the allocator
+                    b2.getstatic(CD_MemorySegment, "NULL", CD_MemorySegment);
+                });
                 int segmentSlot = b1.allocateLocal(TypeKind.REFERENCE);
                 b1.localVariable(segmentSlot, "segment" + arraySlot, CD_MemorySegment, b1.newBoundLabel(), b1.endLabel());
                 b1.dup();
