@@ -122,7 +122,7 @@ public enum AsType {
     f32,
     /**
      * A 64-bit floating-point number.
-     * This is the default conversion for {@code float}-typed values.
+     * This is the default conversion for {@code double}-typed values.
      */
     f64,
 

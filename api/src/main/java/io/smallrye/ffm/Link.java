@@ -18,10 +18,10 @@ import java.lang.foreign.SegmentAllocator;
  * The type of each method parameter must be one of:
  * <ul>
  * <li>A primitive type</li>
- * <li>An array of primitive type</li>
- * <li>{@link MemorySegment}</li>
- * <li>{@link String}</li>
- * <li>{@link Errno}</li>
+ * <li>An array of numeric or character primitive type ({@code boolean[]} is not supported)</li>
+ * <li>{@link MemorySegment} or {@code MemorySegment[]}</li>
+ * <li>{@link String} or {@code String[]}</li>
+ * <li>A {@link NativeIntValued} type (including {@link Errno})</li>
  * <li>{@link ErrnoConsumer}</li>
  * <li>{@link LastErrorConsumer}</li>
  * <li>{@link WSALastErrorConsumer}</li>
@@ -34,19 +34,21 @@ import java.lang.foreign.SegmentAllocator;
  * <ul>
  * <li>{@code void}</li>
  * <li>A primitive type</li>
- * <li>An array of primitive type</li>
  * <li>{@link MemorySegment}</li>
  * <li>{@link String}</li>
- * <li>{@link Errno}</li>
+ * <li>A {@link NativeIntValued} type (including {@link Errno})</li>
  * </ul>
+ * Additionally, the method itself may be annotated using the {@link As @As} annotation,
+ * which is used to modify the native return type (when applied to a {@code void}-returning
+ * method with a non-{@code void_} {@link AsType}, the native return value is discarded).
  * <h2>Custom arena</h2>
  * If a parameter is given whose type is {@code Arena}, then that arena will be used
  * for any temporary allocations which may be needed to copy input or output values.
  * This parameter is not propagated to the native method.
  * <h2>Copied arguments</h2>
  * A primitive array, a {@link MemorySegment} which is not {@linkplain MemorySegment#isNative() native}
- * (a heap segment), and a {@link String} are copied into native memory for the call
- * unless they are annotated with {@link Out @Out} but not {@link In @In},
+ * (a heap segment), a {@code MemorySegment[]}, a {@link String}, and a {@code String[]} are copied into native memory
+ * for the call unless they are annotated with {@link Out @Out} but not {@link In @In},
  * and arrays and heap segments are copied back after the call
  * unless they are annotated with {@link In @In} but not {@link Out @Out}.
  * The copy is allocated from a confined arena which is closed when the method returns,

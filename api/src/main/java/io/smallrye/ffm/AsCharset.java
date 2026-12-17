@@ -15,7 +15,7 @@ import java.lang.annotation.Target;
  * <li>{@code char[]} (as a UTF-16 source/target)</li>
  * <li>{@code String[]} (for each element)</li>
  * </ul>
- * The default character encoding is the platform native encoding.
+ * The default character encoding is UTF-8 ({@link java.nio.charset.StandardCharsets#UTF_8}).
  */
 @Retention(CLASS)
 @Target({ PARAMETER, METHOD })

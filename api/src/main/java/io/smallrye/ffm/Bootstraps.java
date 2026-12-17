@@ -306,7 +306,7 @@ public final class Bootstraps {
      * @param name ignored
      * @param type {@code SymbolLookup.class}, provided by the JVM (must not be {@code null})
      * @param next the next symbol lookup (must not be {@code null})
-     * @return the empty symbol lookup (not {@code null})
+     * @return the default symbol lookup (not {@code null})
      */
     public static SymbolLookup defaultLookup(MethodHandles.Lookup lookup, String name, Class<SymbolLookup> type,
             SymbolLookup next) {
@@ -520,7 +520,6 @@ public final class Bootstraps {
     /**
      * Invoke-dynamic bootstrap which invokes a downcall method handle.
      * The returned method handle accepts the symbol address as a {@link MemorySegment},
-     * an optional {@link SegmentAllocator} if required by the layout,
      * an optional {@link MemorySegment} for captured call state if the corresponding flag(s) are given,
      * and one argument for each supplied argument type.
      * The return type of the returned method corresponds to the given return type specification.
@@ -544,9 +543,9 @@ public final class Bootstraps {
      * <li>{@code e} - indicate that {@code errno} shall be captured</li>
      * <li>{@code E} - indicate that {@code LastError} shall be captured</li>
      * <li>{@code W} - indicate that {@code WSALastError} shall be captured</li>
-     * <li>{@code r} - indicate that the call is {@linkplain Linker.Option#critical(boolean) critical}
+     * <li>{@code r} - indicate that the call is {@linkplain Linker.Option#critical(boolean) critical}</li>
      * <li>{@code R} - indicate that the call is {@linkplain Linker.Option#critical(boolean) critical} and may access the Java
-     * heap directly
+     * heap directly</li>
      * </ul>
      * A {@code ~} between two types marks the start of the variadic arguments of a
      * {@linkplain Linker.Option#firstVariadicArg(int) variadic} function; at the end of the type list it marks a
@@ -556,7 +555,7 @@ public final class Bootstraps {
      * <li>{@code uB} - unsigned {@code byte} (one byte)</li>
      * <li>{@code uS} - unsigned {@code short} (aka {@code char}) (two bytes)</li>
      * <li>{@code uI} - unsigned {@code int} (four bytes)</li>
-     * <li>{@code uJ} - unsigned {@code long} (eight bytes) (this is also the type used for C {@code unsigned long long}</li>
+     * <li>{@code uJ} - unsigned {@code long} (eight bytes) (this is also the type used for C {@code unsigned long long})</li>
      * <li>{@code uc} - C {@code unsigned char} (one byte)</li>
      * <li>{@code us} - C {@code unsigned short} (size is platform-specific)</li>
      * <li>{@code ui} - C {@code unsigned int} (size is platform-specific)</li>
@@ -565,7 +564,7 @@ public final class Bootstraps {
      * <li>{@code sB} - signed {@code byte} (one byte)</li>
      * <li>{@code sS} - signed {@code short} (two bytes)</li>
      * <li>{@code sI} - signed {@code int} (four bytes)</li>
-     * <li>{@code sJ} - signed {@code long} (eight bytes) (this is also the type used for C {@code long long}</li>
+     * <li>{@code sJ} - signed {@code long} (eight bytes) (this is also the type used for C {@code long long})</li>
      * <li>{@code sc} - C {@code signed char} (one byte)</li>
      * <li>{@code ss} - C {@code short} (size is platform-specific)</li>
      * <li>{@code si} - C {@code int} (size is platform-specific)</li>
@@ -577,7 +576,7 @@ public final class Bootstraps {
      * <li>{@code *} - a pointer/address value</li>
      * <li>{@code F} - a 32-bit floating-point value (Java and C {@code float})</li>
      * <li>{@code D} - a 64-bit floating-point value (Java and C {@code double})</li>
-     * <li>{@code Z} - a {@code boolean} (equivalent to C {@code _Bool/bool}</li>
+     * <li>{@code Z} - a {@code boolean} (equivalent to C {@code _Bool/bool})</li>
      * </ul>
      *
      * @param lookup the caller lookup, provided by the JVM (must not be {@code null})
