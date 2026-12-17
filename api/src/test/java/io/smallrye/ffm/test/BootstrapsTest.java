@@ -8,11 +8,14 @@ import java.lang.foreign.Arena;
 import java.lang.foreign.Linker;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.SymbolLookup;
+import java.lang.foreign.ValueLayout;
 import java.lang.invoke.CallSite;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodType;
 import java.lang.invoke.WrongMethodTypeException;
+import java.nio.charset.StandardCharsets;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.Test;
 
@@ -21,6 +24,7 @@ import io.smallrye.ffm.AsType;
 import io.smallrye.ffm.Bootstraps;
 import io.smallrye.ffm.Critical;
 import io.smallrye.ffm.Errno;
+import io.smallrye.ffm.ErrnoConsumer;
 import io.smallrye.ffm.In;
 import io.smallrye.ffm.Lib;
 import io.smallrye.ffm.Link;
@@ -170,6 +174,62 @@ public final class BootstrapsTest {
     public void testLinkFailure() throws Throwable {
         assumeTrue(BootstrapsTest.class.getModule().isNativeAccessEnabled());
         assertThrows(UnsatisfiedLinkError.class, BootstrapsTest::non_existing_function);
+    }
+
+    @Test
+    public void testNoNativeAccessRequiredForBootstrapsInitOrCallerAttributedErrno() throws Exception {
+        String javaBin = ProcessHandle.current().info().command().orElse(null);
+        String modulePath = System.getProperty("jdk.module.path");
+        assumeTrue(javaBin != null && modulePath != null);
+
+        runProbe(javaBin, modulePath, false, "init");
+        runProbe(javaBin, modulePath, true, "errno");
+    }
+
+    private static void runProbe(String javaBin, String modulePath, boolean enableTestNativeAccess, String mode)
+            throws Exception {
+        ProcessBuilder pb = enableTestNativeAccess
+                ? new ProcessBuilder(javaBin, "--illegal-native-access=deny",
+                        "--enable-native-access=io.smallrye.ffm.test",
+                        "-p", modulePath, "-m", "io.smallrye.ffm.test/" + NativeAccessProbe.class.getName(), mode)
+                : new ProcessBuilder(javaBin, "--illegal-native-access=deny",
+                        "-p", modulePath, "-m", "io.smallrye.ffm.test/" + NativeAccessProbe.class.getName(), mode);
+        pb.redirectErrorStream(true);
+        Process p = pb.start();
+        String output = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        assertEquals(0, p.waitFor(), "Probe '" + mode + "' failed:\n" + output);
+    }
+
+    /**
+     * Standalone probe invoked in a fresh JVM to verify native-access restrictions on {@code io.smallrye.ffm}.
+     */
+    public static final class NativeAccessProbe {
+        private NativeAccessProbe() {
+        }
+
+        /**
+         * Probe entry point.
+         *
+         * @param args mode ({@code "init"} or {@code "errno"})
+         */
+        public static void main(String[] args) {
+            if (args[0].equals("init")) {
+                assertFalse(Bootstraps.class.getModule().isNativeAccessEnabled());
+                assertNotNull(AsType.s32);
+                assertEquals(ValueLayout.JAVA_INT, Bootstraps.valueLayout(lookup(), "_", ValueLayout.class, "JAVA_INT"));
+            } else if (args[0].equals("errno")) {
+                assertFalse(Bootstraps.class.getModule().isNativeAccessEnabled());
+                AtomicReference<Errno> captured = new AtomicReference<>();
+                double res = strtod("1.18973e+4932", MemorySegment.NULL, captured::set);
+                assertTrue(Double.isInfinite(res));
+                assertEquals(Errno.ERANGE, captured.get());
+            } else {
+                throw new IllegalArgumentException(args[0]);
+            }
+        }
+
+        @Link
+        private static native double strtod(String strVal, @Out MemorySegment endPtr, ErrnoConsumer errnoConsumer);
     }
 
     @Link

@@ -16,6 +16,11 @@ import java.lang.foreign.MemorySegment;
  * and/or a {@link WSALastErrorConsumer} instead for simplicity.
  * <p>
  * The memory segment should be allocated with a layout of {@link Linker.Option#captureStateLayout()}.
+ * <p>
+ * Note that on JDK 25 and 26, captured {@code errno} state is seeded from the capture segment
+ * prior to the native call; callers reusing a capture buffer across multiple calls should zero
+ * it (for example, via {@code segment.fill((byte) 0)}) before subsequent calls if a clean
+ * {@code errno} state is desired.
  */
 @Target(PARAMETER)
 @Retention(CLASS)

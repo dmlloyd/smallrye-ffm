@@ -254,16 +254,19 @@ public final class Bootstraps {
      * }
      * }</pre>
      * <p>
-     * Each path is treated as a directory.
-     * The library file name is computed via {@link System#mapLibraryName(String)}
-     * and resolved against each directory in turn.
+     * Each path must be an {@linkplain Path#isAbsolute() absolute} directory path; relative search paths
+     * are rejected to prevent loading libraries relative to the current working directory.
+     * The library file name (or the filename component of a relative {@code @Lib} path) is mapped
+     * via {@link System#mapLibraryName(String)} when needed and resolved against each directory in turn.
      * <p>
      * The lookup must have {@linkplain MethodHandles.Lookup#hasFullPrivilegeAccess() full privilege access}
      * to prevent unauthorized code from hijacking another class's library resolution.
      *
      * @param lookup the caller's lookup, used to identify the class and verify access (must not be {@code null})
-     * @param paths the directory paths to search, in order (must not be {@code null})
+     * @param paths the absolute directory paths to search, in order (must not be {@code null} or contain {@code null} or relative paths)
      * @throws SecurityException if the lookup does not have full privilege access
+     * @throws NullPointerException if any element of {@code paths} is {@code null}
+     * @throws IllegalArgumentException if {@code lookup} or {@code paths} is {@code null}, or if any path is empty or not absolute
      */
     /* @formatter:on */
     public static void setLibrarySearchPaths(MethodHandles.Lookup lookup, String... paths) {
@@ -272,7 +275,14 @@ public final class Bootstraps {
         if (!lookup.hasFullPrivilegeAccess()) {
             throw new SecurityException("Lookup must have full privilege access to set library search paths");
         }
-        librarySearchPaths.get(lookup.lookupClass()).set(List.of(paths));
+        // Snapshot the varargs array first to prevent concurrent modification (TOCTOU) during validation
+        List<String> pathList = List.of(paths);
+        for (String path : pathList) {
+            if (path.isEmpty() || !Path.of(path).isAbsolute()) {
+                throw new IllegalArgumentException("Library search path must be absolute: " + path);
+            }
+        }
+        librarySearchPaths.get(lookup.lookupClass()).set(pathList);
     }
 
     /**
@@ -353,17 +363,21 @@ public final class Bootstraps {
      * without applying {@link System#mapLibraryName(String)} and without consulting registered
      * {@linkplain #setLibrarySearchPaths(MethodHandles.Lookup, String...) search paths}.
      * <p>
-     * If the {@code name} is already a library file name, that is, if it ends with {@code .so}, {@code .dylib}
-     * or {@code .dll}, or contains {@code .so.} (a versioned shared library such as {@code libz.so.1}),
+     * If the {@code name} is already a library file name (or ends with a library file name), that is,
+     * if the file name ends with {@code .so}, {@code .dylib} (case-insensitive) or {@code .dll} (case-insensitive),
+     * or contains {@code .so.} (a versioned shared library such as {@code libz.so.1}),
      * it is used as given instead of the result of {@link System#mapLibraryName(String)}.
      * <p>
-     * Otherwise, if the caller's class has registered
-     * {@linkplain #setLibrarySearchPaths(MethodHandles.Lookup, String...) library search paths},
-     * each directory is tried in order (with the library file name) before falling back
+     * If the {@code name} is a relative path containing directory components (such as {@code sub/z}),
+     * only the file name component is mapped and it is resolved strictly against the caller's registered
+     * {@linkplain #setLibrarySearchPaths(MethodHandles.Lookup, String...) library search paths};
+     * it is never resolved against the current working directory.
+     * Otherwise, if the caller's class has registered search paths,
+     * each directory is tried in order before falling back
      * to the standard OS library search mechanism.
      *
      * @param lookup the caller lookup, provided by the JVM (must not be {@code null})
-     * @param name the library name or absolute path (must not be {@code null} or empty)
+     * @param name the library name, relative path, or absolute path (must not be {@code null} or empty)
      * @param type {@code SymbolLookup.class}, provided by the JVM (must not be {@code null})
      * @param arena the arena to use for the returned symbols (must not be {@code null})
      * @param next the next symbol lookup (must not be {@code null})
@@ -398,12 +412,16 @@ public final class Bootstraps {
             }
             return symLookup.or(next);
         }
-        // check for registered search paths on the caller's class
-        String mappedName = isLibraryFileName(name) ? name : System.mapLibraryName(name);
+        // check for registered search paths on the caller's class; map only the filename component
+        Path fileNamePath = asPath.getFileName();
+        String fileName = fileNamePath != null ? fileNamePath.toString() : name;
+        String mappedFile = isLibraryFileName(fileName) ? fileName : System.mapLibraryName(fileName);
+        Path parent = asPath.getParent();
+        Path relPath = parent == null ? Path.of(mappedFile) : parent.resolve(mappedFile);
         List<String> searchPaths = librarySearchPaths.get(lookup.lookupClass()).get();
         if (searchPaths != null) {
             for (String dir : searchPaths) {
-                Path libPath = Path.of(dir).resolve(mappedName);
+                Path libPath = Path.of(dir).resolve(relPath);
                 try {
                     SymbolLookup symLookup = (SymbolLookup) pathLibLookup.invokeExact(libPath, arena);
                     return symLookup.or(next);
@@ -416,6 +434,13 @@ public final class Bootstraps {
                 }
             }
         }
+        // relative paths with directory components must not fall back to CWD-relative OS lookup
+        if (parent != null) {
+            throw new IllegalArgumentException(
+                    "Cannot open relative library path '" + name + "': not found in registered library search paths"
+                            + (searchPaths == null ? " (no search paths registered for " + lookup.lookupClass().getName() + ")"
+                                    : " " + searchPaths));
+        }
         // fall back to the standard OS library search mechanism
         MethodHandle stringLibLookup;
         try {
@@ -426,7 +451,7 @@ public final class Bootstraps {
         }
         SymbolLookup symLookup;
         try {
-            symLookup = (SymbolLookup) stringLibLookup.invokeExact(mappedName, arena);
+            symLookup = (SymbolLookup) stringLibLookup.invokeExact(mappedFile, arena);
         } catch (RuntimeException | Error e) {
             throw e;
         } catch (Throwable e) {
@@ -436,7 +461,15 @@ public final class Bootstraps {
     }
 
     private static boolean isLibraryFileName(String name) {
-        return name.endsWith(".so") || name.contains(".so.") || name.endsWith(".dylib") || name.endsWith(".dll");
+        return endsWithIgnoreCase(name, ".dylib")
+                || endsWithIgnoreCase(name, ".dll")
+                || name.endsWith(".so")
+                || name.contains(".so.");
+    }
+
+    private static boolean endsWithIgnoreCase(String s, String suffix) {
+        int len = suffix.length();
+        return s.length() >= len && s.regionMatches(true, s.length() - len, suffix, 0, len);
     }
 
     /**
@@ -702,7 +735,7 @@ public final class Bootstraps {
                         default -> {
                             if (type.returnType() != void.class) {
                                 // convert the type
-                                returnConv = outputConvOf(descStr, k, type.returnType());
+                                returnConv = outputConvOf(lookup, descStr, k, type.returnType());
                             }
                             desc = FunctionDescriptor.of(returnLayoutOf(descStr, k), layouts.toArray(MemoryLayout[]::new));
                             k += charCount(descStr, k);
@@ -740,9 +773,28 @@ public final class Bootstraps {
                         handle = MethodHandles.filterReturnValue(handle, returnConv);
                     }
                     if (fillErrno && captureErrno) {
-                        // special case: add errno-resetting hook if needed
-                        handle = MethodHandles.collectArguments(handle, 1, staticMethod(Bootstraps.class, "fillErrno",
-                                "(Ljava/lang/foreign/MemorySegment;)Ljava/lang/foreign/MemorySegment;", false));
+                        // special case: add errno-resetting hook via caller's lookup so io.smallrye.ffm needs no native access
+                        MethodHandle rawErrnoFn;
+                        MethodHandle reinterpret4;
+                        try {
+                            rawErrnoFn = ((MethodHandle) linkDowncallHandle.invokeExact(Linker.nativeLinker(),
+                                    FunctionDescriptor.of(ValueLayout.ADDRESS), CRITICAL_FALSE_OPTIONS)).bindTo(errnoSym);
+                            reinterpret4 = MethodHandles.insertArguments(
+                                    lookup.findVirtual(MemorySegment.class, "reinterpret",
+                                            MethodType.methodType(MemorySegment.class, long.class)),
+                                    1, 4L);
+                        } catch (NoSuchMethodException | IllegalAccessException e) {
+                            throw toError(e);
+                        } catch (RuntimeException | Error e) {
+                            throw e;
+                        } catch (Throwable e) {
+                            throw new UndeclaredThrowableException(e);
+                        }
+                        MethodHandle errnoPtr = MethodHandles.filterReturnValue(rawErrnoFn, reinterpret4);
+                        MethodHandle fill = MethodHandles.insertArguments(staticMethod(Bootstraps.class, "fillErrno",
+                                "(Ljava/lang/foreign/MemorySegment;Ljava/lang/invoke/MethodHandle;)Ljava/lang/foreign/MemorySegment;",
+                                false), 1, errnoPtr);
+                        handle = MethodHandles.collectArguments(handle, 1, fill);
                     }
                     if (type.returnType() == void.class && handle.type().returnType() != void.class) {
                         // discard native return value when Java method is declared void
@@ -1567,53 +1619,64 @@ public final class Bootstraps {
         };
     }
 
-    private static MethodHandle outputConvOf(String desc, int offs, Class<?> type) {
+    private static MethodHandle ofNativeValueHandle(final MethodHandles.Lookup lookup, final Class<?> type) {
+        try {
+            return lookup.findStatic(type, "ofNativeValue", MethodType.methodType(type, int.class));
+        } catch (NoSuchMethodException | IllegalAccessException e) {
+            throw toError(e);
+        }
+    }
+
+    private static MethodHandle outputConvOf(final MethodHandles.Lookup lookup, String desc, int offs, Class<?> type) {
         final char dsChar = type.descriptorString().charAt(0);
         return switch (desc.charAt(offs)) {
             case 'u' -> switch (desc.charAt(offs + 1)) {
                 // downcall return is unsigned byte
-                case 'B', 'c' -> outputConvOfU8(desc, offs, type, dsChar);
+                case 'B', 'c' -> outputConvOfU8(lookup, desc, offs, type, dsChar);
                 // downcall return is unsigned short
-                case 's', 'S' -> outputConvOfU16(desc, offs, type, dsChar);
+                case 's', 'S' -> outputConvOfU16(lookup, desc, offs, type, dsChar);
                 // downcall return is unsigned int (always JAVA_INT so upper 32 register bits are ignored)
-                case 'I', 'i' -> outputConvOfU32(desc, offs, type, dsChar);
+                case 'I', 'i' -> outputConvOfU32(lookup, desc, offs, type, dsChar);
                 // downcall return is unsigned C long
                 case 'l' ->
-                    stdc_long_is_64bit ? outputConvOfU64(desc, offs, type, dsChar)
-                            : outputConvOfU32(desc, offs, type, dsChar);
+                    stdc_long_is_64bit ? outputConvOfU64(lookup, desc, offs, type, dsChar)
+                            : outputConvOfU32(lookup, desc, offs, type, dsChar);
                 // downcall return is unsigned long
-                case 'J' -> outputConvOfU64(desc, offs, type, dsChar);
+                case 'J' -> outputConvOfU64(lookup, desc, offs, type, dsChar);
                 // downcall return is unsigned pointer-sized integer
                 case '*' ->
-                    cpu_is_64bit ? outputConvOfU64(desc, offs, type, dsChar)
-                            : outputConvOfU32(desc, offs, type, dsChar);
+                    cpu_is_64bit ? outputConvOfU64(lookup, desc, offs, type, dsChar)
+                            : outputConvOfU32(lookup, desc, offs, type, dsChar);
                 default -> throw new IllegalArgumentException("Invalid native descriptor");
             };
-            case 'e' -> outputConvOfU32(desc, offs, type, dsChar);
+            case 'e' -> outputConvOfU32(lookup, desc, offs, type, dsChar);
             case 's' -> switch (desc.charAt(offs + 1)) {
                 // downcall parameter is signed byte
-                case 'B', 'c' -> outputConvOfS8(desc, offs, type, dsChar);
+                case 'B', 'c' -> outputConvOfS8(lookup, desc, offs, type, dsChar);
                 // downcall parameter is signed short
-                case 's', 'S' -> outputConvOfS16(desc, offs, type, dsChar);
+                case 's', 'S' -> outputConvOfS16(lookup, desc, offs, type, dsChar);
                 // downcall parameter is signed int
-                case 'i', 'I' -> outputConvOfS32(desc, offs, type, dsChar);
+                case 'i', 'I' -> outputConvOfS32(lookup, desc, offs, type, dsChar);
                 // downcall parameter is signed C long
                 case 'l' ->
-                    stdc_long_is_64bit ? outputConvOfS64(desc, offs, type, dsChar) : outputConvOfS32(desc, offs, type, dsChar);
+                    stdc_long_is_64bit ? outputConvOfS64(lookup, desc, offs, type, dsChar)
+                            : outputConvOfS32(lookup, desc, offs, type, dsChar);
                 // downcall parameter is signed long
-                case 'J' -> outputConvOfS64(desc, offs, type, dsChar);
+                case 'J' -> outputConvOfS64(lookup, desc, offs, type, dsChar);
                 // downcall parameter is signed pointer-sized integer
                 case '*' ->
-                    cpu_is_64bit ? outputConvOfS64(desc, offs, type, dsChar) : outputConvOfS32(desc, offs, type, dsChar);
+                    cpu_is_64bit ? outputConvOfS64(lookup, desc, offs, type, dsChar)
+                            : outputConvOfS32(lookup, desc, offs, type, dsChar);
                 default -> throw new IllegalArgumentException("Invalid native descriptor");
             };
             case 'c' ->
-                stdc_char_is_signed ? outputConvOfS8(desc, offs, type, dsChar) : outputConvOfU8(desc, offs, type, dsChar);
+                stdc_char_is_signed ? outputConvOfS8(lookup, desc, offs, type, dsChar)
+                        : outputConvOfU8(lookup, desc, offs, type, dsChar);
             case 'w' -> stdc_wchar_is_signed
-                    ? stdc_wchar_is_32bit ? outputConvOfS32(desc, offs, type, dsChar)
-                            : outputConvOfS16(desc, offs, type, dsChar)
-                    : stdc_wchar_is_32bit ? outputConvOfU32(desc, offs, type, dsChar)
-                            : outputConvOfU16(desc, offs, type, dsChar);
+                    ? stdc_wchar_is_32bit ? outputConvOfS32(lookup, desc, offs, type, dsChar)
+                            : outputConvOfS16(lookup, desc, offs, type, dsChar)
+                    : stdc_wchar_is_32bit ? outputConvOfU32(lookup, desc, offs, type, dsChar)
+                            : outputConvOfU16(lookup, desc, offs, type, dsChar);
             case '*' -> outputConvOfPtr(desc, offs, type);
             case 'Z' -> outputConvOfBool(desc, offs, type, dsChar);
             case 'F' -> outputConvOfF32(desc, offs, type, dsChar);
@@ -1646,7 +1709,8 @@ public final class Bootstraps {
         };
     }
 
-    private static MethodHandle outputConvOfS8(final String desc, final int offs, final Class<?> type, final char dsChar) {
+    private static MethodHandle outputConvOfS8(final MethodHandles.Lookup lookup, final String desc, final int offs,
+            final Class<?> type, final char dsChar) {
         return switch (dsChar) {
             case 'Z' -> staticMethod(Bootstraps.class, "b2z", "(B)Z", false);
             case 'B' -> null;
@@ -1659,7 +1723,7 @@ public final class Bootstraps {
                 if (NativeIntValued.class.isAssignableFrom(type)) {
                     yield MethodHandles.filterReturnValue(
                             staticMethod(Bootstraps.class, "b2i", "(B)I", false),
-                            staticMethod(type, "ofNativeValue", "(I)" + type.descriptorString(), false));
+                            ofNativeValueHandle(lookup, type));
                 } else {
                     throw invalidTypeForDescType(desc, offs, type);
                 }
@@ -1669,7 +1733,8 @@ public final class Bootstraps {
     }
 
     // the layout is int (see layoutOf); bits 8-31 are not guaranteed to be zero, so each conversion clears them
-    private static MethodHandle outputConvOfU8(final String desc, final int offs, final Class<?> type, final char dsChar) {
+    private static MethodHandle outputConvOfU8(final MethodHandles.Lookup lookup, final String desc, final int offs,
+            final Class<?> type, final char dsChar) {
         return switch (dsChar) {
             case 'Z' -> staticMethod(Bootstraps.class, "ub2z", "(I)Z", false);
             case 'B' -> staticMethod(Bootstraps.class, "i2b", "(I)B", false);
@@ -1683,7 +1748,7 @@ public final class Bootstraps {
                 if (NativeIntValued.class.isAssignableFrom(type)) {
                     yield MethodHandles.filterReturnValue(
                             staticMethod(Bootstraps.class, "i2ub", "(I)I", false),
-                            staticMethod(type, "ofNativeValue", "(I)" + type.descriptorString(), false));
+                            ofNativeValueHandle(lookup, type));
                 } else {
                     throw invalidTypeForDescType(desc, offs, type);
                 }
@@ -1692,7 +1757,8 @@ public final class Bootstraps {
         };
     }
 
-    private static MethodHandle outputConvOfS16(final String desc, final int offs, final Class<?> type, final char dsChar) {
+    private static MethodHandle outputConvOfS16(final MethodHandles.Lookup lookup, final String desc, final int offs,
+            final Class<?> type, final char dsChar) {
         return switch (dsChar) {
             case 'Z' -> staticMethod(Bootstraps.class, "s2z", "(S)Z", false);
             case 'B' -> staticMethod(Bootstraps.class, "s2b", "(S)B", false);
@@ -1706,7 +1772,7 @@ public final class Bootstraps {
                 if (NativeIntValued.class.isAssignableFrom(type)) {
                     yield MethodHandles.filterReturnValue(
                             staticMethod(Bootstraps.class, "s2i", "(S)I", false),
-                            staticMethod(type, "ofNativeValue", "(I)" + type.descriptorString(), false));
+                            ofNativeValueHandle(lookup, type));
                 } else {
                     throw invalidTypeForDescType(desc, offs, type);
                 }
@@ -1715,7 +1781,8 @@ public final class Bootstraps {
         };
     }
 
-    private static MethodHandle outputConvOfU16(final String desc, final int offs, final Class<?> type, final char dsChar) {
+    private static MethodHandle outputConvOfU16(final MethodHandles.Lookup lookup, final String desc, final int offs,
+            final Class<?> type, final char dsChar) {
         return switch (dsChar) {
             case 'Z' -> staticMethod(Bootstraps.class, "c2z", "(C)Z", false);
             case 'B' -> staticMethod(Bootstraps.class, "c2b", "(C)B", false);
@@ -1729,7 +1796,7 @@ public final class Bootstraps {
                 if (NativeIntValued.class.isAssignableFrom(type)) {
                     yield MethodHandles.filterReturnValue(
                             staticMethod(Bootstraps.class, "c2i", "(C)I", false),
-                            staticMethod(type, "ofNativeValue", "(I)" + type.descriptorString(), false));
+                            ofNativeValueHandle(lookup, type));
                 } else {
                     throw invalidTypeForDescType(desc, offs, type);
                 }
@@ -1738,7 +1805,8 @@ public final class Bootstraps {
         };
     }
 
-    private static MethodHandle outputConvOfS32(final String desc, final int offs, final Class<?> type, final char dsChar) {
+    private static MethodHandle outputConvOfS32(final MethodHandles.Lookup lookup, final String desc, final int offs,
+            final Class<?> type, final char dsChar) {
         return switch (dsChar) {
             case 'Z' -> staticMethod(Bootstraps.class, "i2z", "(I)Z", false);
             case 'B' -> staticMethod(Bootstraps.class, "i2b", "(I)B", false);
@@ -1750,7 +1818,7 @@ public final class Bootstraps {
             case 'F' -> staticMethod(Bootstraps.class, "i2f", "(I)F", false);
             case 'L' -> {
                 if (NativeIntValued.class.isAssignableFrom(type)) {
-                    yield staticMethod(type, "ofNativeValue", "(I)" + type.descriptorString(), false);
+                    yield ofNativeValueHandle(lookup, type);
                 } else {
                     throw invalidTypeForDescType(desc, offs, type);
                 }
@@ -1762,13 +1830,15 @@ public final class Bootstraps {
     /**
      * Resolve the output conversion for a 32-bit unsigned integer return value.
      *
+     * @param lookup the caller lookup
      * @param desc the native descriptor string
      * @param offs the index of the return descriptor element
      * @param type the Java return type
      * @param dsChar the first character of {@code type}'s descriptor string
      * @return the conversion method handle, or {@code null} if no conversion is needed
      */
-    private static MethodHandle outputConvOfU32(final String desc, final int offs, final Class<?> type, final char dsChar) {
+    private static MethodHandle outputConvOfU32(final MethodHandles.Lookup lookup, final String desc, final int offs,
+            final Class<?> type, final char dsChar) {
         // Return layout is JAVA_INT (only low 32 bits of the return register are guaranteed valid by C ABIs),
         // so widening to long/float/double zero-extends in Java rather than trusting upper register bits.
         return switch (dsChar) {
@@ -1777,16 +1847,17 @@ public final class Bootstraps {
             case 'F' -> staticMethod(Bootstraps.class, "ui2f", "(I)F", false);
             case 'L' -> {
                 if (NativeIntValued.class.isAssignableFrom(type)) {
-                    yield staticMethod(type, "ofNativeValue", "(I)" + type.descriptorString(), false);
+                    yield ofNativeValueHandle(lookup, type);
                 } else {
                     throw invalidTypeForDescType(desc, offs, type);
                 }
             }
-            default -> outputConvOfS32(desc, offs, type, dsChar);
+            default -> outputConvOfS32(lookup, desc, offs, type, dsChar);
         };
     }
 
-    private static MethodHandle outputConvOfS64(final String desc, final int offs, final Class<?> type, final char dsChar) {
+    private static MethodHandle outputConvOfS64(final MethodHandles.Lookup lookup, final String desc, final int offs,
+            final Class<?> type, final char dsChar) {
         return switch (dsChar) {
             case 'Z' -> staticMethod(Bootstraps.class, "l2z", "(J)Z", false);
             case 'B' -> staticMethod(Bootstraps.class, "l2b", "(J)B", false);
@@ -1800,7 +1871,7 @@ public final class Bootstraps {
                 if (NativeIntValued.class.isAssignableFrom(type)) {
                     yield MethodHandles.filterReturnValue(
                             staticMethod(Bootstraps.class, "l2i", "(J)I", false),
-                            staticMethod(type, "ofNativeValue", "(I)" + type.descriptorString(), false));
+                            ofNativeValueHandle(lookup, type));
                 } else {
                     throw invalidTypeForDescType(desc, offs, type);
                 }
@@ -1809,11 +1880,12 @@ public final class Bootstraps {
         };
     }
 
-    private static MethodHandle outputConvOfU64(final String desc, final int offs, final Class<?> type, final char dsChar) {
+    private static MethodHandle outputConvOfU64(final MethodHandles.Lookup lookup, final String desc, final int offs,
+            final Class<?> type, final char dsChar) {
         return switch (dsChar) {
             case 'D' -> staticMethod(Bootstraps.class, "ul2d", "(J)D", false);
             case 'F' -> staticMethod(Bootstraps.class, "ul2f", "(J)F", false);
-            default -> outputConvOfS64(desc, offs, type, dsChar);
+            default -> outputConvOfS64(lookup, desc, offs, type, dsChar);
         };
     }
 
@@ -2516,31 +2588,34 @@ public final class Bootstraps {
     }
 
     private static final boolean fillErrno;
-    private static final MethodHandle errnoHandle;
+    private static final MemorySegment errnoSym;
+    private static final Linker.Option[] CRITICAL_FALSE_OPTIONS = { Linker.Option.critical(false) };
 
     static {
-        fillErrno = Runtime.version().feature() == 25;
+        fillErrno = switch (Runtime.version().feature()) {
+            case 25, 26 -> true;
+            default -> false;
+        };
         if (fillErrno) {
             // ref: https://bugs.openjdk.org/browse/JDK-8378559
-            Linker linker = Linker.nativeLinker();
-            errnoHandle = linker.downcallHandle(linker.defaultLookup().findOrThrow(switch (OS.current()) {
+            errnoSym = Linker.nativeLinker().defaultLookup().findOrThrow(switch (OS.current()) {
                 case WINDOWS, Z -> "_errno";
                 case LINUX -> "__errno_location";
                 case MAC -> "__error";
                 case AIX -> "_Errno";
                 case SOLARIS -> "___errno";
                 default -> throw new UnsupportedOperationException("Cannot resolve errno function on current OS");
-            }), FunctionDescriptor.of(ValueLayout.ADDRESS), Linker.Option.critical(false));
+            });
         } else {
-            errnoHandle = null;
+            errnoSym = null;
         }
     }
 
     private static final VarHandle errnoGroupHandle = callStateHandle(lookup(), "errno", VarHandle.class);
 
     @SuppressWarnings("unused")
-    private static MemorySegment fillErrno(MemorySegment capture) throws Throwable {
-        ((MemorySegment) errnoHandle.invokeExact()).reinterpret(4).set(ValueLayout.JAVA_INT, 0,
+    private static MemorySegment fillErrno(MemorySegment capture, MethodHandle errnoPtr) throws Throwable {
+        ((MemorySegment) errnoPtr.invokeExact()).set(ValueLayout.JAVA_INT, 0,
                 (int) errnoGroupHandle.get(capture, 0L));
         return capture;
     }
