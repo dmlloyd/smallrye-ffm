@@ -194,6 +194,77 @@ public final class ConversionTest {
         assertEquals(0xff, u8ByteToInt(ID_INT, (byte) -1));
         assertEquals(0xff, u8ShortToInt(ID_INT, (short) -1));
         assertEquals(0xff, u8IntToInt(ID_INT, -1));
+        assertEquals(0, u8DoubleToInt(ID_INT, -10.0));
+        assertEquals(255, u8DoubleToInt(ID_INT, 300.0));
+        assertEquals(0xab, u8DoubleToInt(ID_INT, 171.9));
+        assumeTrue(ADDRESS.byteSize() == 8);
+        // Dirty upper 56 bits in a 64-bit return register must be masked off for u8 returns
+        assertEquals(0xc8, u8ReturnAsInt(ID_LONG, 0x1234_5678_9abc_dec8L));
+        assertEquals(0xc8L, u8ReturnAsLong(ID_LONG, 0x1234_5678_9abc_dec8L));
+        assertEquals('\u00c8', u8ReturnAsChar(ID_LONG, 0x1234_5678_9abc_dec8L));
+        assertFalse(u8ReturnAsBoolean(ID_LONG, 0x1234_5678_9abc_de00L));
+        assertTrue(u8ReturnAsBoolean(ID_LONG, 0x1234_5678_9abc_de01L));
+        assertEquals(200.0, u8ReturnAsDouble(ID_LONG, 0x1234_5678_9abc_dec8L));
+    }
+
+    @Test
+    public void testUnannotatedCharU16() {
+        // Unannotated Java char maps to u16 on both parameter and return sides
+        assertEquals('A', unannotatedChar(ID_INT, 'A'));
+        assertEquals('\uffff', unannotatedChar(ID_INT, '\uffff'));
+        assumeTrue(ADDRESS.byteSize() == 8);
+        assertEquals('A', unannotatedCharFromLong(ID_LONG, 0x1234_5678_9abc_0041L));
+        assertEquals('\ufedc', unannotatedCharFromLong(ID_LONG, 0x1234_5678_9abc_fedcL));
+    }
+
+    @Test
+    public void testU32ParamsAndFloatReturn() {
+        assertEquals(0xffff_ffffL, u32IntParamAsLong(ID_INT, -1));
+        assertEquals(0xffffL, u32CharParamAsLong(ID_INT, '\uffff'));
+        assertEquals(0L, u32DoubleParamAsLong(ID_INT, -5.0));
+        assertEquals(0xffff_ffffL, u32DoubleParamAsLong(ID_INT, 1e12));
+        assertEquals(4294967295.0f, u32IntReturnAsFloat(ID_INT, -1));
+        assumeTrue(ADDRESS.byteSize() == 8);
+        assertEquals(42.0f, u32ReturnAsFloat(ID_LONG, 0x1234_5678_0000_002aL));
+    }
+
+    @Test
+    public void testStdcUnsignedLong64BitPlatform() {
+        ValueLayout longLayout = (ValueLayout) Linker.nativeLinker().canonicalLayouts().get("long");
+        assumeTrue(longLayout.byteSize() == 8);
+        assertEquals(0xffff_ffffL, ulIntParam(ID_LONG, -1));
+        assertEquals(0xffffL, ulCharParam(ID_LONG, '\uffff'));
+        assertEquals(0xffff_ffff_ffff_ffffL, ulParamAndReturn(ID_LONG, -1L));
+        assertEquals(new BigInteger(Long.toUnsignedString(-1L)).doubleValue(), ulReturnAsDouble(ID_LONG, -1L));
+    }
+
+    @Test
+    public void testStdcChar() {
+        int expected = stdc_char.isSigned() ? -1 : 0xff;
+        assertEquals(expected, stdcCharParamAndReturn(ID_INT, (byte) -1));
+        assertEquals(expected, stdcCharStackParamAndReturn(PACK_CHAR_9, 1, 2, 3, 4, 5, 6, 7, 8, (byte) -1));
+        assumeTrue(ADDRESS.byteSize() == 8);
+        assertEquals(expected, stdcCharFromLong(ID_LONG, 0x1234_5678_9abc_deffL));
+    }
+
+    @Test
+    public void testStdcWcharT() {
+        boolean is32Bit = Linker.nativeLinker().canonicalLayouts().get("wchar_t").byteSize() == 4;
+        if (is32Bit) {
+            if (stdc_wchar_t.isSigned()) {
+                assertEquals(-5L, stdcWcharParamAndReturn(ID_INT, -5));
+                assumeTrue(ADDRESS.byteSize() == 8);
+                assertEquals(-5L, stdcWcharFromLong(ID_LONG, 0x1234_5678_ffff_fffbL));
+            } else {
+                assertEquals(0xffff_fffbL, stdcWcharParamAndReturn(ID_INT, -5));
+                assumeTrue(ADDRESS.byteSize() == 8);
+                assertEquals(0xffff_fffbL, stdcWcharFromLong(ID_LONG, 0x1234_5678_ffff_fffbL));
+            }
+        } else {
+            assertEquals(0xfedcL, stdcWcharParamAndReturn(ID_INT, 0x1_fedc));
+            assumeTrue(ADDRESS.byteSize() == 8);
+            assertEquals(0xfedcL, stdcWcharFromLong(ID_LONG, 0x1234_5678_9abc_fedcL));
+        }
     }
 
     @Test
@@ -323,6 +394,79 @@ public final class ConversionTest {
     @Dispatch
     private static native @As(ptr) boolean ptrAsBoolean(MemorySegment fn, MemorySegment v);
 
+    private static int packChar9(int a1, int a2, int a3, int a4, int a5, int a6, int a7, int a8, byte a9) {
+        return a9;
+    }
+
+    private static final MemorySegment PACK_CHAR_9 = upcall("packChar9", int.class,
+            FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT,
+                    JAVA_BYTE),
+            int.class, int.class, int.class, int.class, int.class, int.class, int.class, int.class, byte.class);
+
     @Link
     private static native @As(stdc_int) boolean isdigit(@As(stdc_int) char c);
+
+    @Dispatch
+    private static native int u8DoubleToInt(MemorySegment fn, @As(u8) double v);
+
+    @Dispatch
+    private static native @As(u8) int u8ReturnAsInt(MemorySegment fn, long v);
+
+    @Dispatch
+    private static native @As(u8) long u8ReturnAsLong(MemorySegment fn, long v);
+
+    @Dispatch
+    private static native @As(u8) char u8ReturnAsChar(MemorySegment fn, long v);
+
+    @Dispatch
+    private static native @As(u8) boolean u8ReturnAsBoolean(MemorySegment fn, long v);
+
+    @Dispatch
+    private static native @As(u8) double u8ReturnAsDouble(MemorySegment fn, long v);
+
+    @Dispatch
+    private static native char unannotatedChar(MemorySegment fn, char c);
+
+    @Dispatch
+    private static native char unannotatedCharFromLong(MemorySegment fn, long v);
+
+    @Dispatch
+    private static native @As(u32) long u32IntParamAsLong(MemorySegment fn, @As(u32) int v);
+
+    @Dispatch
+    private static native @As(u32) long u32CharParamAsLong(MemorySegment fn, @As(u32) char v);
+
+    @Dispatch
+    private static native @As(u32) long u32DoubleParamAsLong(MemorySegment fn, @As(u32) double v);
+
+    @Dispatch
+    private static native @As(u32) float u32IntReturnAsFloat(MemorySegment fn, int v);
+
+    @Dispatch
+    private static native @As(u32) float u32ReturnAsFloat(MemorySegment fn, long v);
+
+    @Dispatch
+    private static native @As(stdc_unsigned_long) long ulIntParam(MemorySegment fn, @As(stdc_unsigned_long) int v);
+
+    @Dispatch
+    private static native @As(stdc_unsigned_long) long ulCharParam(MemorySegment fn, @As(stdc_unsigned_long) char v);
+
+    @Dispatch
+    private static native @As(stdc_unsigned_long) double ulReturnAsDouble(MemorySegment fn, long v);
+
+    @Dispatch
+    private static native @As(stdc_char) int stdcCharParamAndReturn(MemorySegment fn, @As(stdc_char) byte v);
+
+    @Dispatch
+    private static native @As(stdc_char) int stdcCharStackParamAndReturn(MemorySegment fn, int a1, int a2, int a3, int a4,
+            int a5, int a6, int a7, int a8, @As(stdc_char) byte v);
+
+    @Dispatch
+    private static native @As(stdc_char) int stdcCharFromLong(MemorySegment fn, long v);
+
+    @Dispatch
+    private static native @As(stdc_wchar_t) long stdcWcharParamAndReturn(MemorySegment fn, @As(stdc_wchar_t) int v);
+
+    @Dispatch
+    private static native @As(stdc_wchar_t) long stdcWcharFromLong(MemorySegment fn, long v);
 }

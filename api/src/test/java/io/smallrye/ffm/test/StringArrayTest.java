@@ -3,6 +3,11 @@ package io.smallrye.ffm.test;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.jupiter.api.Assumptions.*;
 
+import java.lang.foreign.Arena;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.SegmentAllocator;
+import java.lang.foreign.ValueLayout;
+
 import org.junit.jupiter.api.Test;
 
 import io.smallrye.common.os.OS;
@@ -121,9 +126,41 @@ public final class StringArrayTest {
         assertArrayEquals(new String[] { "wörld" }, end2);
     }
 
+    /**
+     * Verify that {@code @Out String[]} zero-initializes the native pointer array even when
+     * backed by a non-zeroing custom {@link SegmentAllocator}, so untouched slots read back as {@code null}.
+     */
+    @Test
+    public void testOutStringArrayZeroedWithDirtyAllocator() {
+        assumeTrue(StringArrayTest.class.getModule().isNativeAccessEnabled());
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment str = arena.allocateFrom("42");
+            MemorySegment dirtyBuf = arena.allocate(ValueLayout.ADDRESS, 4).fill((byte) 0x55);
+            SegmentAllocator allocator = SegmentAllocator.slicingAllocator(dirtyBuf);
+            String[] end = { "x", "y" };
+            assertEquals(42, strtolWithAllocator(allocator, str, end, 10));
+            assertArrayEquals(new String[] { "", null }, end);
+
+            String[] single = { "ignored" };
+            MemorySegment str2 = arena.allocateFrom("42abc");
+            assertEquals(42, strtolWithAllocatorNoZero(allocator, str2, single, 10));
+            assertArrayEquals(new String[] { "abc" }, single);
+        }
+    }
+
     @Link
     @As(AsType.stdc_long)
     private static native long strtol(String str, @Out String[] endptr, int base);
+
+    @Link(name = "strtol")
+    @As(AsType.stdc_long)
+    private static native long strtolWithAllocator(SegmentAllocator allocator, MemorySegment str, @Out String[] endptr,
+            int base);
+
+    @Link(name = "strtol")
+    @As(AsType.stdc_long)
+    private static native long strtolWithAllocatorNoZero(SegmentAllocator allocator, MemorySegment str,
+            @Out(zeroed = false) String[] endptr, int base);
 
     @Link(name = "strtol")
     @As(AsType.stdc_long)
