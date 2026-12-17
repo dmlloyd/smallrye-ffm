@@ -249,6 +249,9 @@ public final class Generator {
 
         MethodTypeDesc mtd = mm.methodTypeSymbol();
         int paramCnt = mtd.parameterCount();
+        if (dispatch && paramCnt == 0) {
+            throw firstDispatchArgViolation();
+        }
 
         if (!isSupportedReturnType(returnType)) {
             throw new IllegalArgumentException("Native method " + methodName(cm, mm) + ": return type "

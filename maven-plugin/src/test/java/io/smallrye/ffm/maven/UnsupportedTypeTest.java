@@ -32,6 +32,7 @@ import io.smallrye.classfile.attribute.RuntimeInvisibleParameterAnnotationsAttri
  */
 public final class UnsupportedTypeTest {
     private static final Annotation LINK = Annotation.of(ClassDesc.of("io.smallrye.ffm.Link"));
+    private static final Annotation DISPATCH = Annotation.of(ClassDesc.of("io.smallrye.ffm.Dispatch"));
     private static final Annotation IN = Annotation.of(ClassDesc.of("io.smallrye.ffm.In"));
     private static final Annotation OUT = Annotation.of(ClassDesc.of("io.smallrye.ffm.Out"));
 
@@ -115,6 +116,12 @@ public final class UnsupportedTypeTest {
         transform();
     }
 
+    @Test
+    public void testZeroArgDispatchIsRejected() throws Exception {
+        writeNative(DISPATCH, "badDispatch", MethodTypeDesc.of(CD_void), List.of());
+        assertThrows(MojoFailureException.class, this::transform);
+    }
+
     private List<String> transform() throws Exception {
         List<String> warnings = new ArrayList<>();
         TransformMojo mojo = new TransformMojo();
@@ -135,10 +142,15 @@ public final class UnsupportedTypeTest {
      * Write a class with one {@code @Link} method, as {@code javac -parameters} would compile it.
      */
     private void writeNative(String name, MethodTypeDesc type, List<List<Annotation>> paramAnnotations) throws Exception {
+        writeNative(LINK, name, type, paramAnnotations);
+    }
+
+    private void writeNative(Annotation methodAnn, String name, MethodTypeDesc type, List<List<Annotation>> paramAnnotations)
+            throws Exception {
         Path pkg = Files.createDirectories(dir.resolve("org/example"));
         byte[] bytes = ClassFile.of().build(ClassDesc.of("org.example.Natives"), zb -> {
             zb.withMethod(name, type, ClassFile.ACC_STATIC | ClassFile.ACC_NATIVE, mb -> {
-                mb.with(RuntimeInvisibleAnnotationsAttribute.of(LINK));
+                mb.with(RuntimeInvisibleAnnotationsAttribute.of(methodAnn));
                 if (!paramAnnotations.isEmpty()) {
                     mb.with(RuntimeInvisibleParameterAnnotationsAttribute.of(paramAnnotations));
                 }
