@@ -744,6 +744,10 @@ public final class Bootstraps {
                         handle = MethodHandles.collectArguments(handle, 1, staticMethod(Bootstraps.class, "fillErrno",
                                 "(Ljava/lang/foreign/MemorySegment;)Ljava/lang/foreign/MemorySegment;", false));
                     }
+                    if (type.returnType() == void.class && handle.type().returnType() != void.class) {
+                        // discard native return value when Java method is declared void
+                        handle = handle.asType(handle.type().changeReturnType(void.class));
+                    }
                     if (handle.type().equals(type)) {
                         return new ConstantCallSite(handle);
                     } else {
@@ -802,10 +806,15 @@ public final class Bootstraps {
      * annotated with {@link In @In}.
      *
      * @param allocator the segment allocator to use (must not be {@code null})
-     * @param array the source array of memory segments (must not be {@code null}; elements must be native segments)
-     * @return a native segment containing the addresses of all array elements (not {@code null})
+     * @param array the source array of memory segments, or {@code null} to pass {@code NULL}
+     *        (non-null array elements must be native segments)
+     * @return a native segment containing the addresses of all array elements, or {@link MemorySegment#NULL}
+     *         if {@code array} is {@code null} (not {@code null})
      */
     public static MemorySegment copySegmentArrayToNative(SegmentAllocator allocator, MemorySegment[] array) {
+        if (array == null) {
+            return MemorySegment.NULL;
+        }
         MemorySegment segment = allocator.allocate(ValueLayout.ADDRESS, array.length);
         for (int i = 0; i < array.length; i++) {
             segment.setAtIndex(ValueLayout.ADDRESS, i, array[i]);
@@ -822,9 +831,12 @@ public final class Bootstraps {
      * annotated with {@link Out @Out}.
      *
      * @param segment the native segment containing addresses to read (must not be {@code null})
-     * @param array the destination array to populate (must not be {@code null})
+     * @param array the destination array to populate, or {@code null} (no-op)
      */
     public static void copySegmentArrayFromNative(MemorySegment segment, MemorySegment[] array) {
+        if (array == null) {
+            return;
+        }
         for (int i = 0; i < array.length; i++) {
             array[i] = segment.getAtIndex(ValueLayout.ADDRESS, i);
         }
@@ -1186,13 +1198,13 @@ public final class Bootstraps {
         return switch (type.descriptorString()) {
             case "J" -> staticMethod(MemorySegment.class, "ofAddress", "(J)Ljava/lang/foreign/MemorySegment;", true);
             case "Ljava/lang/foreign/MemorySegment;" -> null;
-            case "[B" -> staticMethod(MemorySegment.class, "ofArray", "([B)Ljava/lang/foreign/MemorySegment;", true);
-            case "[C" -> staticMethod(MemorySegment.class, "ofArray", "([C)Ljava/lang/foreign/MemorySegment;", true);
-            case "[D" -> staticMethod(MemorySegment.class, "ofArray", "([D)Ljava/lang/foreign/MemorySegment;", true);
-            case "[F" -> staticMethod(MemorySegment.class, "ofArray", "([F)Ljava/lang/foreign/MemorySegment;", true);
-            case "[I" -> staticMethod(MemorySegment.class, "ofArray", "([I)Ljava/lang/foreign/MemorySegment;", true);
-            case "[J" -> staticMethod(MemorySegment.class, "ofArray", "([J)Ljava/lang/foreign/MemorySegment;", true);
-            case "[S" -> staticMethod(MemorySegment.class, "ofArray", "([S)Ljava/lang/foreign/MemorySegment;", true);
+            case "[B" -> staticMethod(Bootstraps.class, "a2p", "([B)Ljava/lang/foreign/MemorySegment;", false);
+            case "[C" -> staticMethod(Bootstraps.class, "a2p", "([C)Ljava/lang/foreign/MemorySegment;", false);
+            case "[D" -> staticMethod(Bootstraps.class, "a2p", "([D)Ljava/lang/foreign/MemorySegment;", false);
+            case "[F" -> staticMethod(Bootstraps.class, "a2p", "([F)Ljava/lang/foreign/MemorySegment;", false);
+            case "[I" -> staticMethod(Bootstraps.class, "a2p", "([I)Ljava/lang/foreign/MemorySegment;", false);
+            case "[J" -> staticMethod(Bootstraps.class, "a2p", "([J)Ljava/lang/foreign/MemorySegment;", false);
+            case "[S" -> staticMethod(Bootstraps.class, "a2p", "([S)Ljava/lang/foreign/MemorySegment;", false);
             default -> throw invalidTypeForDescType(desc, offs, type);
         };
     }
@@ -1885,6 +1897,43 @@ public final class Bootstraps {
     @SuppressWarnings("unused")
     private static long n2l(NativeIntValued val) {
         return val.nativeValue();
+    }
+
+    // array to pointer (null-safe)
+
+    @SuppressWarnings("unused")
+    private static MemorySegment a2p(byte[] val) {
+        return val == null ? MemorySegment.NULL : MemorySegment.ofArray(val);
+    }
+
+    @SuppressWarnings("unused")
+    private static MemorySegment a2p(char[] val) {
+        return val == null ? MemorySegment.NULL : MemorySegment.ofArray(val);
+    }
+
+    @SuppressWarnings("unused")
+    private static MemorySegment a2p(double[] val) {
+        return val == null ? MemorySegment.NULL : MemorySegment.ofArray(val);
+    }
+
+    @SuppressWarnings("unused")
+    private static MemorySegment a2p(float[] val) {
+        return val == null ? MemorySegment.NULL : MemorySegment.ofArray(val);
+    }
+
+    @SuppressWarnings("unused")
+    private static MemorySegment a2p(int[] val) {
+        return val == null ? MemorySegment.NULL : MemorySegment.ofArray(val);
+    }
+
+    @SuppressWarnings("unused")
+    private static MemorySegment a2p(long[] val) {
+        return val == null ? MemorySegment.NULL : MemorySegment.ofArray(val);
+    }
+
+    @SuppressWarnings("unused")
+    private static MemorySegment a2p(short[] val) {
+        return val == null ? MemorySegment.NULL : MemorySegment.ofArray(val);
     }
 
     // pointer to...

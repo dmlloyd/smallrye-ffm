@@ -90,39 +90,33 @@ public final class Generator {
             newElements.add(ce);
             int size = newElements.size();
             int seek = size - 1;
-            if (size >= 5 && newElements.get(seek) instanceof InvokeInstruction ii
+            if (newElements.get(seek) instanceof InvokeInstruction ii
                     && ii.opcode() == Opcode.INVOKESTATIC
                     && ii.owner().asInternalName().equals("io/smallrye/ffm/Bootstraps")
                     && ii.method().name().equalsString("staticMethod")) {
-                while (newElements.get(--seek) instanceof PseudoInstruction) {
-                }
-                if (newElements.get(seek) instanceof ConstantInstruction.IntrinsicConstantInstruction ic3
-                        && ic3.constantValue() instanceof Integer isInterface) {
-                    while (newElements.get(--seek) instanceof PseudoInstruction) {
-                    }
-                    if (newElements.get(seek) instanceof ConstantInstruction.LoadConstantInstruction ldc2
-                            && ldc2.constantValue() instanceof String methodTypeStr) {
-                        while (newElements.get(--seek) instanceof PseudoInstruction) {
-                        }
-                        if (newElements.get(seek) instanceof ConstantInstruction.LoadConstantInstruction ldc1
-                                && ldc1.constantValue() instanceof String methodName) {
-                            while (newElements.get(--seek) instanceof PseudoInstruction) {
-                            }
-                            if (newElements.get(seek) instanceof ConstantInstruction.LoadConstantInstruction ldc0
-                                    && ldc0.constantValue() instanceof ClassDesc owner) {
-                                found = true;
-                                newElements.subList(seek, size).clear();
-                                LoadableConstantEntry lce = zb.constantPool().methodHandleEntry(
-                                        MethodHandleDesc.ofMethod(
-                                                isInterface.intValue() == 0 ? DirectMethodHandleDesc.Kind.STATIC
-                                                        : DirectMethodHandleDesc.Kind.INTERFACE_STATIC,
-                                                owner,
-                                                methodName,
-                                                MethodTypeDesc.ofDescriptor(methodTypeStr)));
-                                newElements.add(ConstantInstruction.ofLoad(Opcode.LDC_W, lce));
-                            }
-                        }
-                    }
+                int s3 = prevInstruction(newElements, seek);
+                int s2 = prevInstruction(newElements, s3);
+                int s1 = prevInstruction(newElements, s2);
+                int s0 = prevInstruction(newElements, s1);
+                if (s0 >= 0
+                        && newElements.get(s3) instanceof ConstantInstruction.IntrinsicConstantInstruction ic3
+                        && ic3.constantValue() instanceof Integer isInterface
+                        && newElements.get(s2) instanceof ConstantInstruction.LoadConstantInstruction ldc2
+                        && ldc2.constantValue() instanceof String methodTypeStr
+                        && newElements.get(s1) instanceof ConstantInstruction.LoadConstantInstruction ldc1
+                        && ldc1.constantValue() instanceof String methodName
+                        && newElements.get(s0) instanceof ConstantInstruction.LoadConstantInstruction ldc0
+                        && ldc0.constantValue() instanceof ClassDesc owner) {
+                    found = true;
+                    newElements.subList(s0, size).clear();
+                    LoadableConstantEntry lce = zb.constantPool().methodHandleEntry(
+                            MethodHandleDesc.ofMethod(
+                                    isInterface.intValue() == 0 ? DirectMethodHandleDesc.Kind.STATIC
+                                            : DirectMethodHandleDesc.Kind.INTERFACE_STATIC,
+                                    owner,
+                                    methodName,
+                                    MethodTypeDesc.ofDescriptor(methodTypeStr)));
+                    newElements.add(ConstantInstruction.ofLoad(Opcode.LDC_W, lce));
                 }
             }
         }
@@ -138,6 +132,15 @@ public final class Generator {
             });
         }
         return found;
+    }
+
+    private static int prevInstruction(List<CodeElement> elements, int seek) {
+        while (seek > 0) {
+            if (!(elements.get(--seek) instanceof PseudoInstruction)) {
+                return seek;
+            }
+        }
+        return -1;
     }
 
     private static final List<String> defaultLibs = List.of("<<LOADER>>", "<<SYSTEM>>");
@@ -170,7 +173,7 @@ public final class Generator {
         String outputCharset = null;
         String name = mm.methodName().stringValue();
         ClassDesc returnType = mm.methodTypeSymbol().returnType();
-        String retAsType = returnType.descriptorString().equals("V") ? "void" : defaultAsType(returnType);
+        String retAsType = returnType.descriptorString().equals("V") ? "void_" : defaultAsType(returnType);
         if (ria.isPresent()) {
             List<Annotation> annotations = ria.get().annotations();
             for (Annotation annotation : annotations) {
@@ -249,10 +252,17 @@ public final class Generator {
 
         MethodTypeDesc mtd = mm.methodTypeSymbol();
         int paramCnt = mtd.parameterCount();
+        if (dispatch && paramCnt == 0) {
+            throw firstDispatchArgViolation();
+        }
 
         if (!isSupportedReturnType(returnType)) {
             throw new IllegalArgumentException("Native method " + methodName(cm, mm) + ": return type "
                     + typeName(returnType) + " cannot be mapped to a C type");
+        }
+        if (!returnType.descriptorString().equals("V") && retAsType.equals("void_")) {
+            throw new IllegalArgumentException("Native method " + methodName(cm, mm)
+                    + ": non-void return type " + typeName(returnType) + " cannot be annotated with @As(void_)");
         }
 
         List<List<Annotation>> paListList = mm
@@ -260,7 +270,7 @@ public final class Generator {
                 .map(RuntimeInvisibleParameterAnnotationsAttribute::parameterAnnotations)
                 .orElse(Collections.nCopies(paramCnt, List.of()));
 
-        int annOffs = paramCnt - paListList.size();
+        int annOffs = Math.max(0, paramCnt - paListList.size());
 
         Compilers compilers = new Compilers();
         List<Step> steps = new ArrayList<>(paramCnt * 2);
@@ -281,8 +291,8 @@ public final class Generator {
         int insertionPoint = steps.size();
         int slot = varOffs;
         for (int i = 0; i < paramCnt; i++) {
-            List<Annotation> annotations = i < annOffs ? List.of() : paListList.get(i);
-            boolean in = false, out = false;
+            List<Annotation> annotations = i < annOffs ? List.of() : paListList.get(i - annOffs);
+            boolean in = false, out = false, zeroed = true;
             String charset = null;
             String asType = defaultAsType(mtd.parameterType(i));
             // first check annotations
@@ -299,6 +309,10 @@ public final class Generator {
                                 case "value" -> {
                                     if (value instanceof AnnotationValue.OfEnum oe) {
                                         asType = oe.constantName().stringValue();
+                                        if (asType.equals("void_")) {
+                                            throw new IllegalArgumentException(
+                                                    parameterName(cm, mm, i) + " cannot be annotated with @As(void_)");
+                                        }
                                     }
                                     break loop;
                                 }
@@ -334,6 +348,12 @@ public final class Generator {
                             throw firstDispatchArgViolation();
                         }
                         out = true;
+                        for (AnnotationElement element : annotation.elements()) {
+                            if (element.name().stringValue().equals("zeroed")
+                                    && element.value() instanceof AnnotationValue.OfBoolean ob) {
+                                zeroed = ob.booleanValue();
+                            }
+                        }
                     }
                     case "Lio/smallrye/ffm/Variadic;" -> {
                         if (dispatch && i == 0) {
@@ -377,8 +397,9 @@ public final class Generator {
                     }
                 }
             }
+            String paramDesc = mtd.parameterType(i).descriptorString();
             if (dispatch && i == 0) {
-                if (mtd.parameterType(i).descriptorString().equals("Ljava/lang/foreign/MemorySegment;")) {
+                if (paramDesc.equals("Ljava/lang/foreign/MemorySegment;")) {
                     steps.add(new UserSymbolStep(i));
                     slot++;
                     continue;
@@ -386,14 +407,51 @@ public final class Generator {
                     throw firstDispatchArgViolation();
                 }
             }
-            if (capture == i) {
-                if (mtd.parameterType(i).descriptorString().equals("Ljava/lang/foreign/MemorySegment;")) {
-                    compilers.captureStep = new UserProvidedCaptureStep(compilers, slot++);
-                    continue;
-                } else {
-                    throw new IllegalArgumentException(
-                            "Invalid type for capture parameter (must be interface java.lang.foreign.MemorySegment");
+            if (capture == i || isNonNativeParameter(paramDesc)) {
+                if (variadic == i) {
+                    throw new IllegalArgumentException(parameterName(cm, mm, i) + " cannot be annotated with @Variadic");
                 }
+                if (capture == i) {
+                    if (paramDesc.equals("Ljava/lang/foreign/MemorySegment;")) {
+                        compilers.captureStep = new UserProvidedCaptureStep(compilers, slot++);
+                        continue;
+                    } else {
+                        throw new IllegalArgumentException(
+                                "Invalid type for capture parameter (must be interface java.lang.foreign.MemorySegment");
+                    }
+                }
+                switch (paramDesc) {
+                    case "Ljava/lang/foreign/SegmentAllocator;", "Ljava/lang/foreign/Arena;" -> {
+                        if (compilers.allocatorStep instanceof UserSuppliedSegmentAllocatorStep) {
+                            throw new IllegalArgumentException(
+                                    parameterName(cm, mm, i) + ": multiple Arena/SegmentAllocator parameters are not allowed");
+                        }
+                        compilers.allocatorStep = new UserSuppliedSegmentAllocatorStep(slot);
+                    }
+                    case "Lio/smallrye/ffm/ErrnoConsumer;" -> {
+                        if (compilers.captureStep == null) {
+                            compilers.captureStep = new AllocatedCaptureStep(compilers);
+                        }
+                        compilers.errno = true;
+                        steps.add(new ErrnoConsumerStep(compilers, slot));
+                    }
+                    case "Lio/smallrye/ffm/LastErrorConsumer;" -> {
+                        if (compilers.captureStep == null) {
+                            compilers.captureStep = new AllocatedCaptureStep(compilers);
+                        }
+                        compilers.lastError = true;
+                        steps.add(new LastErrorConsumerStep(compilers, slot));
+                    }
+                    case "Lio/smallrye/ffm/WSALastErrorConsumer;" -> {
+                        if (compilers.captureStep == null) {
+                            compilers.captureStep = new AllocatedCaptureStep(compilers);
+                        }
+                        compilers.wsaLastError = true;
+                        steps.add(new WSALastErrorConsumerStep(compilers, slot));
+                    }
+                }
+                slot++;
+                continue;
             }
             boolean inOutDefault = !in && !out;
             if (inOutDefault) {
@@ -402,8 +460,8 @@ public final class Generator {
             if (variadic == i) {
                 steps.add(new VariadicMarkerStep());
             }
-            // now examine the parameter itself
-            switch (mtd.parameterType(i).descriptorString()) {
+            // now examine the native parameter itself
+            switch (paramDesc) {
                 case "[B", "[C", "[D", "[F", "[I", "[J", "[S" -> {
                     if (heap) {
                         steps.add(new SimpleArgumentStep(mtd.parameterType(i), asType, slot));
@@ -411,7 +469,8 @@ public final class Generator {
                         if (compilers.allocatorStep == null) {
                             compilers.allocatorStep = new OnDemandArenaStep();
                         }
-                        steps.add(new PrimitiveArrayArgumentCopyStep(compilers, mtd.parameterType(i), slot, in, out));
+                        steps.add(new PrimitiveArrayArgumentCopyStep(compilers, mtd.parameterType(i), slot, in, out,
+                                zeroed));
                     }
                 }
                 case "Ljava/lang/foreign/MemorySegment;" -> {
@@ -421,14 +480,14 @@ public final class Generator {
                         if (compilers.allocatorStep == null) {
                             compilers.allocatorStep = new OnDemandArenaStep();
                         }
-                        steps.add(new SegmentArgumentStep(compilers, slot, in, out));
+                        steps.add(new SegmentArgumentStep(compilers, slot, in, out, zeroed));
                     }
                 }
                 case "[Ljava/lang/foreign/MemorySegment;" -> {
                     if (compilers.allocatorStep == null) {
                         compilers.allocatorStep = new OnDemandArenaStep();
                     }
-                    steps.add(new SegmentArrayArgumentCopyStep(compilers, slot, in, out));
+                    steps.add(new SegmentArrayArgumentCopyStep(compilers, slot, in, out, zeroed));
                 }
                 case "[Ljava/lang/String;" -> {
                     if (inOutDefault) {
@@ -440,39 +499,13 @@ public final class Generator {
                     if (compilers.allocatorStep == null) {
                         compilers.allocatorStep = new OnDemandArenaStep();
                     }
-                    steps.add(new StringArrayArgumentStep(compilers, slot, charset, in, out));
+                    steps.add(new StringArrayArgumentStep(compilers, slot, charset, in, out, zeroed));
                 }
                 case "Ljava/lang/String;" -> {
                     if (compilers.allocatorStep == null || compilers.allocatorStep instanceof OnDemandArenaStep) {
                         compilers.allocatorStep = new AlwaysArenaStep();
                     }
                     steps.add(new StringArgumentStep(compilers, slot, charset));
-                }
-                case "Ljava/lang/foreign/SegmentAllocator;", "Ljava/lang/foreign/Arena;" -> {
-                    if (!(compilers.allocatorStep instanceof UserSuppliedSegmentAllocatorStep)) {
-                        compilers.allocatorStep = new UserSuppliedSegmentAllocatorStep(slot);
-                    }
-                }
-                case "Lio/smallrye/ffm/ErrnoConsumer;" -> {
-                    if (compilers.captureStep == null) {
-                        compilers.captureStep = new AllocatedCaptureStep(compilers);
-                    }
-                    compilers.errno = true;
-                    steps.add(new ErrnoConsumerStep(compilers, slot));
-                }
-                case "Lio/smallrye/ffm/LastErrorConsumer;" -> {
-                    if (compilers.captureStep == null) {
-                        compilers.captureStep = new AllocatedCaptureStep(compilers);
-                    }
-                    compilers.lastError = true;
-                    steps.add(new LastErrorConsumerStep(compilers, slot));
-                }
-                case "Lio/smallrye/ffm/WSALastErrorConsumer;" -> {
-                    if (compilers.captureStep == null) {
-                        compilers.captureStep = new AllocatedCaptureStep(compilers);
-                    }
-                    compilers.wsaLastError = true;
-                    steps.add(new WSALastErrorConsumerStep(compilers, slot));
                 }
                 default -> {
                     if (!isSupportedSimpleType(mtd.parameterType(i))) {
@@ -487,6 +520,10 @@ public final class Generator {
             steps.add(new VariadicMarkerStep());
         }
         if (compilers.captureStep != null) {
+            if (!(compilers.errno || compilers.lastError || compilers.wsaLastError)) {
+                throw new IllegalArgumentException("Native method " + methodName(cm, mm)
+                        + ": @Capture requires at least one capture flag or error consumer");
+            }
             if (compilers.allocatorStep == null) {
                 compilers.allocatorStep = new AlwaysArenaStep();
             }
@@ -522,7 +559,7 @@ public final class Generator {
                         cb.localVariable(0, "this", thisType, cb.startLabel(), cb.endLabel());
                         paramSlot = 1;
                     }
-                    for (int i = 0; i < paramCnt; i++) {
+                    for (int i = 0, n = Math.min(paramCnt, parameters.size()); i < n; i++) {
                         ClassDesc paramType = mtd.parameterType(i);
                         final MethodParameterInfo param = parameters.get(i);
                         if (param.name().isPresent()) {
@@ -565,7 +602,7 @@ public final class Generator {
                             if (subValue instanceof AnnotationValue.OfAnnotation oa2) {
                                 Annotation subAnnotation = oa2.annotation();
                                 switch (subAnnotation.className().stringValue()) {
-                                    case "Lio/smallrye/ffm/Lib;" -> libs.addAll(readLibAnnotation(annotation));
+                                    case "Lio/smallrye/ffm/Lib;" -> libs.addAll(readLibAnnotation(subAnnotation));
                                 }
                             }
                         }
@@ -661,6 +698,16 @@ public final class Generator {
         }
     }
 
+    private static boolean isNonNativeParameter(String paramDesc) {
+        return switch (paramDesc) {
+            case "Ljava/lang/foreign/SegmentAllocator;", "Ljava/lang/foreign/Arena;",
+                    "Lio/smallrye/ffm/ErrnoConsumer;", "Lio/smallrye/ffm/LastErrorConsumer;",
+                    "Lio/smallrye/ffm/WSALastErrorConsumer;" ->
+                true;
+            default -> false;
+        };
+    }
+
     private static IllegalArgumentException firstDispatchArgViolation() {
         return new IllegalArgumentException("First argument of @Dispatch must be the function pointer with no annotations");
     }
@@ -754,11 +801,11 @@ public final class Generator {
             CD_VarHandle);
     private static final DynamicConstantDesc<VarHandle> DCD_LastError_VarHandle = DynamicConstantDesc.ofNamed(
             CD_Bootstraps_callStateHandle,
-            "LastError",
+            "GetLastError",
             CD_VarHandle);
     private static final DynamicConstantDesc<VarHandle> DCD_WSALastError_VarHandle = DynamicConstantDesc.ofNamed(
             CD_Bootstraps_callStateHandle,
-            "WSALastError",
+            "WSAGetLastError",
             CD_VarHandle);
     private static final DynamicConstantDesc<SymbolLookup> DCD_Bootstraps_emptySymbolLookup = DynamicConstantDesc.ofNamed(
             CD_Bootstraps_emptySymbolLookup,
@@ -934,11 +981,7 @@ public final class Generator {
         }
 
         void setReturnDesc(final List<Step> steps, final int index, final StringBuilder sb) {
-            String asType = this.asType;
-            sb.append(switch (asType) {
-                case "void" -> "V";
-                default -> asTypeToDesc(asType);
-            });
+            sb.append(asTypeToDesc(asType));
         }
 
         void call(final CodeBuilder cb, final List<Step> steps, final int index) {
@@ -974,6 +1017,7 @@ public final class Generator {
             case "intptr", "ssize_t" -> "s*";
             case "uintptr", "size_t" -> "u*";
             case "ptr" -> "*";
+            case "void_" -> "V";
             default -> throw new IllegalStateException();
         };
     }
@@ -1053,12 +1097,21 @@ public final class Generator {
         }
 
         abstract void loadAllocator(CodeBuilder cb);
+
+        boolean isZeroInitializing() {
+            return false;
+        }
     }
 
     static abstract class ArenaStep extends AllocatorStep {
         int slot = -1;
 
         ArenaStep() {
+        }
+
+        boolean isZeroInitializing() {
+            // Arena.ofConfined() always allocates zero-initialized memory
+            return true;
         }
 
         /**
@@ -1093,7 +1146,7 @@ public final class Generator {
             b0.astore(slot);
             b0.trying(b1 -> super.call(b1, steps, index), c1 -> c1.catchingAll(b2 -> {
                 int ex = b2.allocateLocal(TypeKind.REFERENCE);
-                b2.localVariable(ex, "ex" + slot, CD_MemorySegment, b2.newBoundLabel(), b2.endLabel());
+                b2.localVariable(ex, "ex" + slot, CD_Throwable, b2.newBoundLabel(), b2.endLabel());
                 b2.astore(ex);
                 b2.trying(this::releaseArena, c3 -> c3.catchingAll(b4 -> {
                     b4.aload(ex);
@@ -1311,16 +1364,25 @@ public final class Generator {
         }
     }
 
+    static void maybeZeroFill(final CodeBuilder cb, final Compilers compilers, final boolean zeroed) {
+        if (zeroed && !compilers.allocatorStep.isZeroInitializing()) {
+            cb.iconst_0();
+            cb.invokeinterface(CD_MemorySegment, "fill", MethodTypeDesc.of(CD_MemorySegment, CD_byte));
+        }
+    }
+
     static final class SegmentArgumentStep extends Step {
         private final Compilers compilers;
         private final int slot;
-        private final boolean in, out;
+        private final boolean in, out, zeroed;
 
-        SegmentArgumentStep(final Compilers compilers, final int slot, final boolean in, final boolean out) {
+        SegmentArgumentStep(final Compilers compilers, final int slot, final boolean in, final boolean out,
+                final boolean zeroed) {
             this.compilers = compilers;
             this.slot = slot;
             this.in = in;
             this.out = out;
+            this.zeroed = zeroed;
         }
 
         void addParamDesc(final List<Step> steps, final int index, final StringBuilder sb) {
@@ -1354,7 +1416,7 @@ public final class Generator {
                     b0.istore(isNative);
                 }
                 b0.ifThenElse(b1 -> {
-                    // buffer is native or null; just load it
+                    // buffer is native (including MemorySegment.NULL); just load it
                     b1.aload(slot);
                 }, b1 -> {
                     // buffer is heap; allocate temp buf and copy to it
@@ -1364,8 +1426,8 @@ public final class Generator {
                     b1.dup2();
                     b1.lstore(size);
                     b1.invokeinterface(CD_SegmentAllocator, "allocate", MethodTypeDesc.of(CD_MemorySegment, CD_long));
-                    b1.astore(temp);
                     if (in) {
+                        b1.astore(temp);
                         // copy the data into the temporary segment
                         b1.aload(slot);
                         b1.lconst_0();
@@ -1379,8 +1441,12 @@ public final class Generator {
                                 CD_MemorySegment,
                                 CD_long,
                                 CD_long), true);
+                        b1.aload(temp);
+                    } else {
+                        maybeZeroFill(b1, compilers, zeroed);
+                        b1.dup();
+                        b1.astore(temp);
                     }
-                    b1.aload(temp);
                 });
                 super.call(b0, steps, index);
                 if (out) {
@@ -1463,15 +1529,17 @@ public final class Generator {
         private final int arraySlot;
         private final boolean in;
         private final boolean out;
+        private final boolean zeroed;
         private int segmentSlot;
 
         private PrimitiveArrayArgumentCopyStep(final Compilers compilers, final ClassDesc arrayType, final int arraySlot,
-                final boolean in, final boolean out) {
+                final boolean in, final boolean out, final boolean zeroed) {
             this.compilers = compilers;
             this.arrayType = arrayType;
             this.arraySlot = arraySlot;
             this.in = in;
             this.out = out;
+            this.zeroed = zeroed;
         }
 
         void addParamDesc(final List<Step> steps, final int index, final StringBuilder sb) {
@@ -1486,25 +1554,32 @@ public final class Generator {
 
         void call(final CodeBuilder b0, final List<Step> steps, final int index) {
             b0.block(b1 -> {
-                compilers.allocatorStep.loadAllocator(b1);
                 String layoutName = valueLayoutName(arrayType.componentType());
                 ClassDesc layoutType = valueLayoutType(arrayType.componentType());
-                b1.getstatic(CD_ValueLayout, layoutName, layoutType);
-                if (in) {
-                    // copy into temp buffer
-                    b1.aload(arraySlot);
-                    //    default MemorySegment allocateFrom(ValueLayout.Of<Type> elementLayout, <type>... elements) {
-                    b1.invokeinterface(CD_SegmentAllocator, "allocateFrom",
-                            MethodTypeDesc.of(CD_MemorySegment, layoutType, arrayType));
-                } else {
-                    // out-only
-                    b1.aload(arraySlot);
-                    b1.arraylength();
-                    b1.i2l();
-                    //    default MemorySegment allocate(MemoryLayout elementLayout, long count) {
-                    b1.invokeinterface(CD_SegmentAllocator, "allocate",
-                            MethodTypeDesc.of(CD_MemorySegment, CD_MemoryLayout, CD_long));
-                }
+                b1.aload(arraySlot);
+                b1.ifThenElse(Opcode.IFNONNULL, b2 -> {
+                    compilers.allocatorStep.loadAllocator(b2);
+                    b2.getstatic(CD_ValueLayout, layoutName, layoutType);
+                    if (in) {
+                        // copy into temp buffer
+                        b2.aload(arraySlot);
+                        //    default MemorySegment allocateFrom(ValueLayout.Of<Type> elementLayout, <type>... elements) {
+                        b2.invokeinterface(CD_SegmentAllocator, "allocateFrom",
+                                MethodTypeDesc.of(CD_MemorySegment, layoutType, arrayType));
+                    } else {
+                        // out-only
+                        b2.aload(arraySlot);
+                        b2.arraylength();
+                        b2.i2l();
+                        //    default MemorySegment allocate(MemoryLayout elementLayout, long count) {
+                        b2.invokeinterface(CD_SegmentAllocator, "allocate",
+                                MethodTypeDesc.of(CD_MemorySegment, CD_MemoryLayout, CD_long));
+                        maybeZeroFill(b2, compilers, zeroed);
+                    }
+                }, b2 -> {
+                    // a null array is passed as NULL, without loading the allocator
+                    b2.getstatic(CD_MemorySegment, "NULL", CD_MemorySegment);
+                });
                 segmentSlot = b1.allocateLocal(TypeKind.REFERENCE);
                 b1.localVariable(segmentSlot, "segment" + arraySlot, CD_MemorySegment, b1.newBoundLabel(), b1.endLabel());
                 b1.dup();
@@ -1513,20 +1588,24 @@ public final class Generator {
                 super.call(b1, steps, index);
                 // copy back to the array if needed
                 if (out) {
-                    // copy from temp buffer
-                    //    static void copy(MemorySegment srcSegment, ValueLayout srcLayout, long srcOffset,
-                    //                     Object dstArray, int dstIndex,
-                    //                     int elementCount) {
-                    b1.aload(segmentSlot); // srcSegment
-                    b1.getstatic(CD_ValueLayout, layoutName, layoutType); // srcLayout
-                    b1.lconst_0(); // srcOffset
-                    b1.aload(arraySlot); // dstArray
-                    b1.iconst_0(); // dstIndex
                     b1.aload(arraySlot);
-                    b1.arraylength(); // elementCount
-                    b1.invokestatic(CD_MemorySegment, "copy",
-                            MethodTypeDesc.of(CD_void, CD_MemorySegment, CD_ValueLayout, CD_long, CD_Object, CD_int, CD_int),
-                            true);
+                    b1.ifThen(Opcode.IFNONNULL, b2 -> {
+                        // copy from temp buffer
+                        //    static void copy(MemorySegment srcSegment, ValueLayout srcLayout, long srcOffset,
+                        //                     Object dstArray, int dstIndex,
+                        //                     int elementCount) {
+                        b2.aload(segmentSlot); // srcSegment
+                        b2.getstatic(CD_ValueLayout, layoutName, layoutType); // srcLayout
+                        b2.lconst_0(); // srcOffset
+                        b2.aload(arraySlot); // dstArray
+                        b2.iconst_0(); // dstIndex
+                        b2.aload(arraySlot);
+                        b2.arraylength(); // elementCount
+                        b2.invokestatic(CD_MemorySegment, "copy",
+                                MethodTypeDesc.of(CD_void, CD_MemorySegment, CD_ValueLayout, CD_long, CD_Object, CD_int,
+                                        CD_int),
+                                true);
+                    });
                 }
             });
         }
@@ -1543,14 +1622,16 @@ public final class Generator {
         private final int arraySlot;
         private final boolean in;
         private final boolean out;
+        private final boolean zeroed;
         private int segmentSlot;
 
         private SegmentArrayArgumentCopyStep(final Compilers compilers, final int arraySlot,
-                final boolean in, final boolean out) {
+                final boolean in, final boolean out, final boolean zeroed) {
             this.compilers = compilers;
             this.arraySlot = arraySlot;
             this.in = in;
             this.out = out;
+            this.zeroed = zeroed;
         }
 
         void addParamDesc(final List<Step> steps, final int index, final StringBuilder sb) {
@@ -1565,21 +1646,28 @@ public final class Generator {
 
         void call(final CodeBuilder b0, final List<Step> steps, final int index) {
             b0.block(b1 -> {
-                compilers.allocatorStep.loadAllocator(b1);
-                if (in) {
-                    // Bootstraps.copySegmentArrayToNative(allocator, array)
-                    b1.aload(arraySlot);
-                    b1.invokestatic(CD_Bootstraps, "copySegmentArrayToNative",
-                            MethodTypeDesc.of(CD_MemorySegment, CD_SegmentAllocator, CD_MemorySegmentArray));
-                } else {
-                    // out-only: allocator.allocate(ADDRESS, array.length)
-                    b1.getstatic(CD_ValueLayout, "ADDRESS", CD_AddressLayout);
-                    b1.aload(arraySlot);
-                    b1.arraylength();
-                    b1.i2l();
-                    b1.invokeinterface(CD_SegmentAllocator, "allocate",
-                            MethodTypeDesc.of(CD_MemorySegment, CD_MemoryLayout, CD_long));
-                }
+                b1.aload(arraySlot);
+                b1.ifThenElse(Opcode.IFNONNULL, b2 -> {
+                    compilers.allocatorStep.loadAllocator(b2);
+                    if (in) {
+                        // Bootstraps.copySegmentArrayToNative(allocator, array)
+                        b2.aload(arraySlot);
+                        b2.invokestatic(CD_Bootstraps, "copySegmentArrayToNative",
+                                MethodTypeDesc.of(CD_MemorySegment, CD_SegmentAllocator, CD_MemorySegmentArray));
+                    } else {
+                        // out-only: allocator.allocate(ADDRESS, array.length)
+                        b2.getstatic(CD_ValueLayout, "ADDRESS", CD_AddressLayout);
+                        b2.aload(arraySlot);
+                        b2.arraylength();
+                        b2.i2l();
+                        b2.invokeinterface(CD_SegmentAllocator, "allocate",
+                                MethodTypeDesc.of(CD_MemorySegment, CD_MemoryLayout, CD_long));
+                        maybeZeroFill(b2, compilers, zeroed);
+                    }
+                }, b2 -> {
+                    // a null array is passed as NULL, without loading the allocator
+                    b2.getstatic(CD_MemorySegment, "NULL", CD_MemorySegment);
+                });
                 segmentSlot = b1.allocateLocal(TypeKind.REFERENCE);
                 b1.localVariable(segmentSlot, "segment" + arraySlot, CD_MemorySegment, b1.newBoundLabel(), b1.endLabel());
                 b1.dup();
@@ -1588,11 +1676,14 @@ public final class Generator {
                 super.call(b1, steps, index);
                 // copy addresses back if needed
                 if (out) {
-                    // Bootstraps.copySegmentArrayFromNative(segment, array)
-                    b1.aload(segmentSlot);
                     b1.aload(arraySlot);
-                    b1.invokestatic(CD_Bootstraps, "copySegmentArrayFromNative",
-                            MethodTypeDesc.of(CD_void, CD_MemorySegment, CD_MemorySegmentArray));
+                    b1.ifThen(Opcode.IFNONNULL, b2 -> {
+                        // Bootstraps.copySegmentArrayFromNative(segment, array)
+                        b2.aload(segmentSlot);
+                        b2.aload(arraySlot);
+                        b2.invokestatic(CD_Bootstraps, "copySegmentArrayFromNative",
+                                MethodTypeDesc.of(CD_void, CD_MemorySegment, CD_MemorySegmentArray));
+                    });
                 }
             });
         }
@@ -1602,7 +1693,7 @@ public final class Generator {
      * Step that marshals a {@code String[]} parameter as a native array of {@code char *}.
      * As input, each element is copied as a {@code NUL}-terminated string ({@code NULL} for {@code null}),
      * and the array is followed by a {@code NULL} pointer; for {@code @Out} only, the array is zero-filled for the
-     * callee to fill in.
+     * callee to fill in unless {@code zeroed = false} is requested.
      * As output, each element is read back as a string, or {@code null} for a {@code NULL} pointer.
      */
     static class StringArrayArgumentStep extends Step {
@@ -1611,14 +1702,16 @@ public final class Generator {
         private final String charset;
         private final boolean in;
         private final boolean out;
+        private final boolean zeroed;
 
         private StringArrayArgumentStep(final Compilers compilers, final int arraySlot, final String charset,
-                final boolean in, final boolean out) {
+                final boolean in, final boolean out, final boolean zeroed) {
             this.compilers = compilers;
             this.arraySlot = arraySlot;
             this.charset = charset;
             this.in = in;
             this.out = out;
+            this.zeroed = zeroed;
         }
 
         void addParamDesc(final List<Step> steps, final int index, final StringBuilder sb) {
@@ -1651,15 +1744,14 @@ public final class Generator {
                         b2.invokestatic(CD_Bootstraps, "copyStringArrayToNative",
                                 MethodTypeDesc.of(CD_MemorySegment, CD_SegmentAllocator, CD_String.arrayType(), CD_Charset));
                     } else {
-                        // allocator.allocate(ADDRESS, array.length).fill(0), so that unset elements are NULL
+                        // allocator.allocate(ADDRESS, array.length) (zeroed unless @Out(zeroed = false) or arena already zeros)
                         b2.getstatic(CD_ValueLayout, "ADDRESS", CD_AddressLayout);
                         b2.aload(arraySlot);
                         b2.arraylength();
                         b2.i2l();
                         b2.invokeinterface(CD_SegmentAllocator, "allocate",
                                 MethodTypeDesc.of(CD_MemorySegment, CD_MemoryLayout, CD_long));
-                        b2.iconst_0();
-                        b2.invokeinterface(CD_MemorySegment, "fill", MethodTypeDesc.of(CD_MemorySegment, CD_byte));
+                        maybeZeroFill(b2, compilers, zeroed);
                     }
                 }, b2 -> {
                     // a null array is passed as NULL, without loading the allocator
