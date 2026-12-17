@@ -267,7 +267,7 @@ public final class Generator {
                 .map(RuntimeInvisibleParameterAnnotationsAttribute::parameterAnnotations)
                 .orElse(Collections.nCopies(paramCnt, List.of()));
 
-        int annOffs = paramCnt - paListList.size();
+        int annOffs = Math.max(0, paramCnt - paListList.size());
 
         Compilers compilers = new Compilers();
         List<Step> steps = new ArrayList<>(paramCnt * 2);
@@ -288,7 +288,7 @@ public final class Generator {
         int insertionPoint = steps.size();
         int slot = varOffs;
         for (int i = 0; i < paramCnt; i++) {
-            List<Annotation> annotations = i < annOffs ? List.of() : paListList.get(i);
+            List<Annotation> annotations = i < annOffs ? List.of() : paListList.get(i - annOffs);
             boolean in = false, out = false, zeroed = true;
             String charset = null;
             String asType = defaultAsType(mtd.parameterType(i));
@@ -540,7 +540,7 @@ public final class Generator {
                         cb.localVariable(0, "this", thisType, cb.startLabel(), cb.endLabel());
                         paramSlot = 1;
                     }
-                    for (int i = 0; i < paramCnt; i++) {
+                    for (int i = 0, n = Math.min(paramCnt, parameters.size()); i < n; i++) {
                         ClassDesc paramType = mtd.parameterType(i);
                         final MethodParameterInfo param = parameters.get(i);
                         if (param.name().isPresent()) {
