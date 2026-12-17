@@ -19,8 +19,10 @@ import org.junit.jupiter.api.Test;
 
 import io.smallrye.common.os.OS;
 import io.smallrye.ffm.As;
+import io.smallrye.ffm.Bootstraps;
 import io.smallrye.ffm.Dispatch;
 import io.smallrye.ffm.Link;
+import io.smallrye.ffm.Variadic;
 
 /**
  * Value conversions between Java types and native types of a different width or kind.
@@ -205,6 +207,28 @@ public final class ConversionTest {
         assertEquals(42L, ulReturnAsLong(ID_LONG, 0x1234_5678_0000_002aL));
     }
 
+    @Test
+    public void testCharToS8() {
+        assertEquals((byte) -1, charAsS8(ID_BYTE, '\u01ff'));
+        assertEquals((byte) 65, charAsS8(ID_BYTE, 'A'));
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment buf = arena.allocate(32);
+            int n = snprintfCharAsS8(buf, 32, "%d", '\u01ff');
+            assertEquals("-1", buf.getString(0).substring(0, n));
+        }
+    }
+
+    @Test
+    public void testSignedNarrowToUnsignedWiderRejected() {
+        MethodHandles.Lookup lookup = MethodHandles.lookup();
+        assertThrows(IllegalArgumentException.class, () -> Bootstraps.downcall(lookup, "(uS)V",
+                MethodType.methodType(void.class, MemorySegment.class, byte.class)));
+        assertThrows(IllegalArgumentException.class, () -> Bootstraps.downcall(lookup, "(~uS)V",
+                MethodType.methodType(void.class, MemorySegment.class, byte.class)));
+        assertThrows(IllegalArgumentException.class, () -> Bootstraps.downcall(lookup, "()sB",
+                MethodType.methodType(char.class, MemorySegment.class)));
+    }
+
     @Dispatch
     private static native @As(s8) boolean s8AsBoolean(MemorySegment fn, byte v);
 
@@ -275,6 +299,13 @@ public final class ConversionTest {
 
     @Dispatch
     private static native @As(stdc_unsigned_long) long ulReturnAsLong(MemorySegment fn, long v);
+
+    @Dispatch
+    private static native byte charAsS8(MemorySegment fn, @As(s8) char v);
+
+    @Link(name = "snprintf")
+    private static native int snprintfCharAsS8(MemorySegment buf, @As(size_t) long size, String format,
+            @Variadic @As(s8) char value);
 
     @Link
     private static native @As(stdc_int) boolean isdigit(@As(stdc_int) char c);

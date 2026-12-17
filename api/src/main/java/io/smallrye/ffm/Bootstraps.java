@@ -1195,6 +1195,7 @@ public final class Bootstraps {
             case 'Z' -> staticMethod(Bootstraps.class, "z2b", "(Z)B", false);
             case 'B' -> null;
             case 'S' -> staticMethod(Bootstraps.class, "s2b", "(S)B", false);
+            case 'C' -> staticMethod(Bootstraps.class, "c2b", "(C)B", false);
             case 'I' -> staticMethod(Bootstraps.class, "i2b", "(I)B", false);
             case 'J' -> staticMethod(Bootstraps.class, "l2b", "(J)B", false);
             case 'D' -> staticMethod(Bootstraps.class, "d2b", "(D)B", false);
@@ -1217,6 +1218,7 @@ public final class Bootstraps {
             case 'Z' -> staticMethod(Bootstraps.class, "z2i", "(Z)I", false);
             case 'B' -> staticMethod(Bootstraps.class, "b2i", "(B)I", false);
             case 'S' -> staticMethod(Bootstraps.class, "s2sb", "(S)I", false);
+            case 'C' -> staticMethod(Bootstraps.class, "c2sb", "(C)I", false);
             case 'I' -> staticMethod(Bootstraps.class, "i2sb", "(I)I", false);
             case 'J' -> staticMethod(Bootstraps.class, "l2sb", "(J)I", false);
             case 'D' -> staticMethod(Bootstraps.class, "d2sb", "(D)I", false);
@@ -2040,6 +2042,11 @@ public final class Bootstraps {
     @SuppressWarnings("unused")
     private static boolean c2z(char val) {
         return val != 0;
+    }
+
+    @SuppressWarnings("unused")
+    private static int c2sb(char val) {
+        return (byte) val;
     }
 
     @SuppressWarnings("unused")
