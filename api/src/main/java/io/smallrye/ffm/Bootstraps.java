@@ -577,14 +577,14 @@ public final class Bootstraps {
                                 h++;
                                 argCount++;
                             }
-                            case 'c', '*', 'Z', 'F', 'D' -> argCount++;
+                            case 'e', 'c', '*', 'Z', 'F', 'D' -> argCount++;
                             // argCount includes the function pointer, which has no layout
                             case '~' -> variadic = argCount - 1;
                             case ')' -> {
                                 for (h++; h < nameLen; h++) {
                                     switch (descStr.charAt(h)) {
                                         case 'u', 's' -> h++;
-                                        case 'c', '*', 'Z', 'V' -> {
+                                        case 'e', 'c', '*', 'Z', 'V' -> {
                                         }
                                     }
                                 }
@@ -981,7 +981,7 @@ public final class Bootstraps {
                 case '*' -> ptr_as_int_layout;
                 default -> throw new IllegalArgumentException("Invalid native descriptor");
             };
-            case 'e' -> ValueLayout.JAVA_INT;
+            case 'e' -> u32_param_layout;
             case 's' -> switch (desc.charAt(offs + 1)) {
                 // variadic arguments narrower than int are promoted to int
                 case 'B', 'c' -> variadic ? ValueLayout.JAVA_INT : ValueLayout.JAVA_BYTE;
@@ -1023,7 +1023,7 @@ public final class Bootstraps {
                 case '*' -> ptr_as_int_layout;
                 default -> throw new IllegalArgumentException("Invalid native descriptor");
             };
-            case 'e' -> ValueLayout.JAVA_INT;
+            case 'e' -> u32_return_layout;
             case 's' -> switch (desc.charAt(offs + 1)) {
                 case 'B', 'c' -> ValueLayout.JAVA_BYTE;
                 case 'S', 's' -> ValueLayout.JAVA_SHORT;
@@ -1088,7 +1088,7 @@ public final class Bootstraps {
                         : inputConvOfU32(desc, offs, type, dsChar, false);
                 default -> throw new IllegalArgumentException("Invalid native descriptor");
             };
-            case 'e' -> inputConvOfU32(desc, offs, type, dsChar, cpu_is_64bit);
+            case 'e' -> inputConvOfU32(desc, offs, type, dsChar, u32_param_uses_64bit);
             case 's' -> switch (desc.charAt(offs + 1)) {
                 // downcall parameter is signed byte
                 case 'B', 'c' ->
@@ -1522,7 +1522,7 @@ public final class Bootstraps {
                             : outputConvOfU32(desc, offs, type, dsChar, false);
                 default -> throw new IllegalArgumentException("Invalid native descriptor");
             };
-            case 'e' -> outputConvOfU32(desc, offs, type, dsChar, cpu_is_64bit);
+            case 'e' -> outputConvOfU32(desc, offs, type, dsChar, false);
             case 's' -> switch (desc.charAt(offs + 1)) {
                 // downcall parameter is signed byte
                 case 'B', 'c' -> outputConvOfS8(desc, offs, type, dsChar);

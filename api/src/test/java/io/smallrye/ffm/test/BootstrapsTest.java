@@ -18,6 +18,7 @@ import org.junit.jupiter.api.Test;
 import io.smallrye.common.os.OS;
 import io.smallrye.ffm.Bootstraps;
 import io.smallrye.ffm.Critical;
+import io.smallrye.ffm.Errno;
 import io.smallrye.ffm.In;
 import io.smallrye.ffm.Lib;
 import io.smallrye.ffm.Link;
@@ -115,6 +116,18 @@ public final class BootstrapsTest {
         MethodType expectedType = MethodType.methodType(int.class, MemorySegment.class, MemorySegment.class, int.class);
         CallSite cs = Bootstraps.downcall(lookup(), "(*sI~)sI", expectedType);
         assertEquals(expectedType, cs.getTarget().type());
+    }
+
+    @Test
+    public void testDowncallErrnoT() {
+        assumeTrue(BootstrapsTest.class.getModule().isNativeAccessEnabled());
+        MethodType intType = MethodType.methodType(int.class, MemorySegment.class, int.class);
+        assertEquals(intType, Bootstraps.downcall(lookup(), "(sI)e", intType).getTarget().type());
+        assertEquals(intType, Bootstraps.downcall(lookup(), "(e)e", intType).getTarget().type());
+        MethodType longType = MethodType.methodType(long.class, MemorySegment.class, long.class);
+        assertEquals(longType, Bootstraps.downcall(lookup(), "(e)e", longType).getTarget().type());
+        MethodType errnoType = MethodType.methodType(Errno.class, MemorySegment.class, Errno.class);
+        assertEquals(errnoType, Bootstraps.downcall(lookup(), "(e)e", errnoType).getTarget().type());
     }
 
     @Test
