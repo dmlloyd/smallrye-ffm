@@ -16,6 +16,7 @@ import java.util.Optional;
 import org.junit.jupiter.api.Test;
 
 import io.smallrye.common.os.OS;
+import io.smallrye.ffm.AsType;
 import io.smallrye.ffm.Bootstraps;
 import io.smallrye.ffm.Critical;
 import io.smallrye.ffm.Errno;
@@ -128,6 +129,26 @@ public final class BootstrapsTest {
         assertEquals(longType, Bootstraps.downcall(lookup(), "(e)e", longType).getTarget().type());
         MethodType errnoType = MethodType.methodType(Errno.class, MemorySegment.class, Errno.class);
         assertEquals(errnoType, Bootstraps.downcall(lookup(), "(e)e", errnoType).getTarget().type());
+    }
+
+    @Test
+    public void testDowncallWcharT() {
+        assumeTrue(BootstrapsTest.class.getModule().isNativeAccessEnabled());
+        MethodType intType = MethodType.methodType(int.class, MemorySegment.class, int.class);
+        assertEquals(intType, Bootstraps.downcall(lookup(), "(w)w", intType).getTarget().type());
+        MethodType longType = MethodType.methodType(long.class, MemorySegment.class, long.class);
+        assertEquals(longType, Bootstraps.downcall(lookup(), "(w)w", longType).getTarget().type());
+        MethodType charType = MethodType.methodType(char.class, MemorySegment.class, char.class);
+        assertEquals(charType, Bootstraps.downcall(lookup(), "(w)w", charType).getTarget().type());
+        MethodType variadicIntType = MethodType.methodType(int.class, MemorySegment.class, int.class);
+        assertEquals(variadicIntType, Bootstraps.downcall(lookup(), "(~w)w", variadicIntType).getTarget().type());
+        if (OS.current() == OS.LINUX && "aarch64".equals(System.getProperty("os.arch"))) {
+            assertFalse(AsType.stdc_wchar_t.isSigned());
+        } else if (OS.current() == OS.MAC) {
+            assertTrue(AsType.stdc_wchar_t.isSigned());
+        } else if (OS.current() == OS.WINDOWS) {
+            assertFalse(AsType.stdc_wchar_t.isSigned());
+        }
     }
 
     @Test
