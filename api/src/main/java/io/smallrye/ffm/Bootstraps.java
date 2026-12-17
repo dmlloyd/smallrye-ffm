@@ -391,17 +391,10 @@ public final class Bootstraps {
         Assert.checkNotNullParam("name", name);
         Assert.checkNotEmptyParam("name", name);
         Assert.checkNotNullParam("arena", arena);
-        // acquire a method handle for the Path-based overload so we can call it on behalf of the caller
-        MethodHandle pathLibLookup;
-        try {
-            pathLibLookup = lookup.findStatic(SymbolLookup.class, "libraryLookup",
-                    MethodType.methodType(SymbolLookup.class, Path.class, Arena.class));
-        } catch (NoSuchMethodException | IllegalAccessException e) {
-            throw toError(e);
-        }
         // absolute path: load directly, skip name mapping and search paths
         Path asPath = Path.of(name);
         if (asPath.isAbsolute()) {
+            MethodHandle pathLibLookup = findLibraryLookup(lookup, Path.class);
             SymbolLookup symLookup;
             try {
                 symLookup = (SymbolLookup) pathLibLookup.invokeExact(asPath, arena);
@@ -419,7 +412,8 @@ public final class Bootstraps {
         Path parent = asPath.getParent();
         Path relPath = parent == null ? Path.of(mappedFile) : parent.resolve(mappedFile);
         List<String> searchPaths = librarySearchPaths.get(lookup.lookupClass()).get();
-        if (searchPaths != null) {
+        if (searchPaths != null && !searchPaths.isEmpty()) {
+            MethodHandle pathLibLookup = findLibraryLookup(lookup, Path.class);
             for (String dir : searchPaths) {
                 Path libPath = Path.of(dir).resolve(relPath);
                 try {
@@ -442,13 +436,7 @@ public final class Bootstraps {
                                     : " " + searchPaths));
         }
         // fall back to the standard OS library search mechanism
-        MethodHandle stringLibLookup;
-        try {
-            stringLibLookup = lookup.findStatic(SymbolLookup.class, "libraryLookup",
-                    MethodType.methodType(SymbolLookup.class, String.class, Arena.class));
-        } catch (NoSuchMethodException | IllegalAccessException e) {
-            throw toError(e);
-        }
+        MethodHandle stringLibLookup = findLibraryLookup(lookup, String.class);
         SymbolLookup symLookup;
         try {
             symLookup = (SymbolLookup) stringLibLookup.invokeExact(mappedFile, arena);
@@ -458,6 +446,15 @@ public final class Bootstraps {
             throw new UndeclaredThrowableException(e);
         }
         return symLookup.or(next);
+    }
+
+    private static MethodHandle findLibraryLookup(final MethodHandles.Lookup lookup, final Class<?> argType) {
+        try {
+            return lookup.findStatic(SymbolLookup.class, "libraryLookup",
+                    MethodType.methodType(SymbolLookup.class, argType, Arena.class));
+        } catch (NoSuchMethodException | IllegalAccessException e) {
+            throw toError(e);
+        }
     }
 
     private static boolean isLibraryFileName(String name) {

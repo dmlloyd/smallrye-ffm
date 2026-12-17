@@ -9,6 +9,7 @@ import java.lang.foreign.MemorySegment;
 import org.junit.jupiter.api.Test;
 
 import io.smallrye.ffm.As;
+import io.smallrye.ffm.AsCharset;
 import io.smallrye.ffm.Errno;
 import io.smallrye.ffm.Link;
 import io.smallrye.ffm.Out;
@@ -201,6 +202,23 @@ public final class ReturnTypesTest {
 
     @Link(name = "abs")
     private static native @As(u8) Errno absU8Errno(int value);
+
+    @Test
+    public void testExplicitUtf8StringReturn() {
+        assumeTrue(ReturnTypesTest.class.getModule().isNativeAccessEnabled());
+        assertEquals("llö", strstrUtf8("hällö", "ll"));
+        assertEquals("llö", strstrUtf8Underscore("hällö", "ll"));
+        assertNull(strstrUtf8("hello", "xyz"));
+    }
+
+    @Link(name = "strstr")
+    @AsCharset("UTF-8")
+    private static native String strstrUtf8(@AsCharset("UTF-8") String haystack, @AsCharset("UTF-8") String needle);
+
+    @Link(name = "strstr")
+    @AsCharset("utf_8")
+    private static native String strstrUtf8Underscore(@AsCharset("utf_8") String haystack,
+            @AsCharset("utf_8") String needle);
 
     @Link(name = "abs")
     private static native @As(s8) int absS8Int(int value);
