@@ -16,6 +16,7 @@ import java.math.BigInteger;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import io.smallrye.common.os.OS;
 import io.smallrye.ffm.As;
 import io.smallrye.ffm.Dispatch;
 import io.smallrye.ffm.Link;
@@ -55,26 +56,42 @@ public final class ConversionTest {
         return v ? 1 : 0;
     }
 
-    private static MemorySegment upcall(String name, Class<?> ret, Class<?> arg, FunctionDescriptor fd) {
+    private static long sumTwoU32(int a1, int a2, int a3, int a4, int a5, int a6, int a7, int a8, int a9, int a10) {
+        return Integer.toUnsignedLong(a9) + Integer.toUnsignedLong(a10);
+    }
+
+    private static int packTwoU8(int a1, int a2, int a3, int a4, int a5, int a6, int a7, int a8, byte a9, byte a10) {
+        return ((a9 & 0xff) << 8) | (a10 & 0xff);
+    }
+
+    private static MemorySegment upcall(String name, Class<?> ret, FunctionDescriptor fd, Class<?>... args) {
         try {
             return Linker.nativeLinker().upcallStub(
-                    MethodHandles.lookup().findStatic(ConversionTest.class, name, MethodType.methodType(ret, arg)),
+                    MethodHandles.lookup().findStatic(ConversionTest.class, name, MethodType.methodType(ret, args)),
                     fd, Arena.ofAuto());
         } catch (ReflectiveOperationException e) {
             throw new IllegalStateException(e);
         }
     }
 
-    private static final MemorySegment ID_BYTE = upcall("idByte", byte.class, byte.class,
-            FunctionDescriptor.of(JAVA_BYTE, JAVA_BYTE));
-    private static final MemorySegment ID_SHORT = upcall("idShort", short.class, short.class,
-            FunctionDescriptor.of(JAVA_SHORT, JAVA_SHORT));
-    private static final MemorySegment ID_INT = upcall("idInt", int.class, int.class,
-            FunctionDescriptor.of(JAVA_INT, JAVA_INT));
-    private static final MemorySegment ID_LONG = upcall("idLong", long.class, long.class,
-            FunctionDescriptor.of(JAVA_LONG, JAVA_LONG));
-    private static final MemorySegment BOOL_TO_INT = upcall("boolToInt", int.class, boolean.class,
-            FunctionDescriptor.of(JAVA_INT, JAVA_BOOLEAN));
+    private static final MemorySegment ID_BYTE = upcall("idByte", byte.class,
+            FunctionDescriptor.of(JAVA_BYTE, JAVA_BYTE), byte.class);
+    private static final MemorySegment ID_SHORT = upcall("idShort", short.class,
+            FunctionDescriptor.of(JAVA_SHORT, JAVA_SHORT), short.class);
+    private static final MemorySegment ID_INT = upcall("idInt", int.class,
+            FunctionDescriptor.of(JAVA_INT, JAVA_INT), int.class);
+    private static final MemorySegment ID_LONG = upcall("idLong", long.class,
+            FunctionDescriptor.of(JAVA_LONG, JAVA_LONG), long.class);
+    private static final MemorySegment BOOL_TO_INT = upcall("boolToInt", int.class,
+            FunctionDescriptor.of(JAVA_INT, JAVA_BOOLEAN), boolean.class);
+    private static final MemorySegment SUM_TWO_U32 = upcall("sumTwoU32", long.class,
+            FunctionDescriptor.of(JAVA_LONG, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT,
+                    JAVA_INT, JAVA_INT),
+            int.class, int.class, int.class, int.class, int.class, int.class, int.class, int.class, int.class, int.class);
+    private static final MemorySegment PACK_TWO_U8 = upcall("packTwoU8", int.class,
+            FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT,
+                    JAVA_BYTE, JAVA_BYTE),
+            int.class, int.class, int.class, int.class, int.class, int.class, int.class, int.class, byte.class, byte.class);
 
     // boolean <- byte/short/char
 
@@ -152,6 +169,31 @@ public final class ConversionTest {
             0xffff_ff7f_ffff_fffdL, 0xffff_ffff_ffff_fc00L,
     };
 
+    @Test
+    public void testU32ReturnMasksUpperBits() {
+        assertEquals(0xffff_ffffL, u32IntReturnAsLong(ID_INT, -1));
+        assertEquals(4294967295.0, u32IntReturnAsDouble(ID_INT, -1));
+        assumeTrue(ADDRESS.byteSize() == 8);
+        // Simulate a native callee returning uint32_t while leaving bits 32-63 dirty in the 64-bit return register
+        assertEquals(42L, u32ReturnAsLong(ID_LONG, 0x1234_5678_0000_002aL));
+        assertEquals(0xffff_ffffL, u32ReturnAsLong(ID_LONG, 0x1234_5678_ffff_ffffL));
+        assertEquals(42.0, u32ReturnAsDouble(ID_LONG, 0x1234_5678_0000_002aL));
+    }
+
+    @Test
+    public void testU8RegisterZeroExtension() {
+        assertEquals(0xff, u8ByteToInt(ID_INT, (byte) -1));
+        assertEquals(0xff, u8ShortToInt(ID_INT, (short) -1));
+        assertEquals(0xff, u8IntToInt(ID_INT, -1));
+    }
+
+    @Test
+    public void testDarwinAArch64StackPackedArgs() {
+        assumeTrue(OS.current() == OS.MAC && "aarch64".equals(System.getProperty("os.arch")));
+        assertEquals(0x9111_1112L, sumStackU32(SUM_TWO_U32, 1, 2, 3, 4, 5, 6, 7, 8, 0x1111_1111L, 0x8000_0001L));
+        assertEquals(0xabcd, packStackU8(PACK_TWO_U8, 1, 2, 3, 4, 5, 6, 7, 8, (byte) 0xab, (byte) 0xcd));
+    }
+
     @Dispatch
     private static native @As(s8) boolean s8AsBoolean(MemorySegment fn, byte v);
 
@@ -184,6 +226,35 @@ public final class ConversionTest {
 
     @Link
     private static native @As(stdc_int) char toupper(@As(stdc_int) char c);
+
+    @Dispatch
+    private static native @As(u32) long u32IntReturnAsLong(MemorySegment fn, int v);
+
+    @Dispatch
+    private static native @As(u32) double u32IntReturnAsDouble(MemorySegment fn, int v);
+
+    @Dispatch
+    private static native @As(u32) long u32ReturnAsLong(MemorySegment fn, long v);
+
+    @Dispatch
+    private static native @As(u32) double u32ReturnAsDouble(MemorySegment fn, long v);
+
+    @Dispatch
+    private static native int u8ByteToInt(MemorySegment fn, @As(u8) byte v);
+
+    @Dispatch
+    private static native int u8ShortToInt(MemorySegment fn, @As(u8) short v);
+
+    @Dispatch
+    private static native int u8IntToInt(MemorySegment fn, @As(u8) int v);
+
+    @Dispatch
+    private static native long sumStackU32(MemorySegment fn, int a1, int a2, int a3, int a4, int a5, int a6, int a7, int a8,
+            @As(u32) long a9, @As(u32) long a10);
+
+    @Dispatch
+    private static native int packStackU8(MemorySegment fn, int a1, int a2, int a3, int a4, int a5, int a6, int a7, int a8,
+            @As(u8) byte a9, @As(u8) byte a10);
 
     @Link
     private static native @As(stdc_int) boolean isdigit(@As(stdc_int) char c);
