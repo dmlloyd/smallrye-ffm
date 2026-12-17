@@ -1146,7 +1146,7 @@ public final class Generator {
             b0.astore(slot);
             b0.trying(b1 -> super.call(b1, steps, index), c1 -> c1.catchingAll(b2 -> {
                 int ex = b2.allocateLocal(TypeKind.REFERENCE);
-                b2.localVariable(ex, "ex" + slot, CD_MemorySegment, b2.newBoundLabel(), b2.endLabel());
+                b2.localVariable(ex, "ex" + slot, CD_Throwable, b2.newBoundLabel(), b2.endLabel());
                 b2.astore(ex);
                 b2.trying(this::releaseArena, c3 -> c3.catchingAll(b4 -> {
                     b4.aload(ex);
