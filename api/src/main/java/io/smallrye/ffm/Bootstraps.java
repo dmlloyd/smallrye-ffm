@@ -702,7 +702,7 @@ public final class Bootstraps {
                         default -> {
                             if (type.returnType() != void.class) {
                                 // convert the type
-                                returnConv = outputConvOf(descStr, k, type.returnType());
+                                returnConv = outputConvOf(lookup, descStr, k, type.returnType());
                             }
                             desc = FunctionDescriptor.of(returnLayoutOf(descStr, k), layouts.toArray(MemoryLayout[]::new));
                             k += charCount(descStr, k);
@@ -1567,53 +1567,64 @@ public final class Bootstraps {
         };
     }
 
-    private static MethodHandle outputConvOf(String desc, int offs, Class<?> type) {
+    private static MethodHandle ofNativeValueHandle(final MethodHandles.Lookup lookup, final Class<?> type) {
+        try {
+            return lookup.findStatic(type, "ofNativeValue", MethodType.methodType(type, int.class));
+        } catch (NoSuchMethodException | IllegalAccessException e) {
+            throw toError(e);
+        }
+    }
+
+    private static MethodHandle outputConvOf(final MethodHandles.Lookup lookup, String desc, int offs, Class<?> type) {
         final char dsChar = type.descriptorString().charAt(0);
         return switch (desc.charAt(offs)) {
             case 'u' -> switch (desc.charAt(offs + 1)) {
                 // downcall return is unsigned byte
-                case 'B', 'c' -> outputConvOfU8(desc, offs, type, dsChar);
+                case 'B', 'c' -> outputConvOfU8(lookup, desc, offs, type, dsChar);
                 // downcall return is unsigned short
-                case 's', 'S' -> outputConvOfU16(desc, offs, type, dsChar);
+                case 's', 'S' -> outputConvOfU16(lookup, desc, offs, type, dsChar);
                 // downcall return is unsigned int (always JAVA_INT so upper 32 register bits are ignored)
-                case 'I', 'i' -> outputConvOfU32(desc, offs, type, dsChar);
+                case 'I', 'i' -> outputConvOfU32(lookup, desc, offs, type, dsChar);
                 // downcall return is unsigned C long
                 case 'l' ->
-                    stdc_long_is_64bit ? outputConvOfU64(desc, offs, type, dsChar)
-                            : outputConvOfU32(desc, offs, type, dsChar);
+                    stdc_long_is_64bit ? outputConvOfU64(lookup, desc, offs, type, dsChar)
+                            : outputConvOfU32(lookup, desc, offs, type, dsChar);
                 // downcall return is unsigned long
-                case 'J' -> outputConvOfU64(desc, offs, type, dsChar);
+                case 'J' -> outputConvOfU64(lookup, desc, offs, type, dsChar);
                 // downcall return is unsigned pointer-sized integer
                 case '*' ->
-                    cpu_is_64bit ? outputConvOfU64(desc, offs, type, dsChar)
-                            : outputConvOfU32(desc, offs, type, dsChar);
+                    cpu_is_64bit ? outputConvOfU64(lookup, desc, offs, type, dsChar)
+                            : outputConvOfU32(lookup, desc, offs, type, dsChar);
                 default -> throw new IllegalArgumentException("Invalid native descriptor");
             };
-            case 'e' -> outputConvOfU32(desc, offs, type, dsChar);
+            case 'e' -> outputConvOfU32(lookup, desc, offs, type, dsChar);
             case 's' -> switch (desc.charAt(offs + 1)) {
                 // downcall parameter is signed byte
-                case 'B', 'c' -> outputConvOfS8(desc, offs, type, dsChar);
+                case 'B', 'c' -> outputConvOfS8(lookup, desc, offs, type, dsChar);
                 // downcall parameter is signed short
-                case 's', 'S' -> outputConvOfS16(desc, offs, type, dsChar);
+                case 's', 'S' -> outputConvOfS16(lookup, desc, offs, type, dsChar);
                 // downcall parameter is signed int
-                case 'i', 'I' -> outputConvOfS32(desc, offs, type, dsChar);
+                case 'i', 'I' -> outputConvOfS32(lookup, desc, offs, type, dsChar);
                 // downcall parameter is signed C long
                 case 'l' ->
-                    stdc_long_is_64bit ? outputConvOfS64(desc, offs, type, dsChar) : outputConvOfS32(desc, offs, type, dsChar);
+                    stdc_long_is_64bit ? outputConvOfS64(lookup, desc, offs, type, dsChar)
+                            : outputConvOfS32(lookup, desc, offs, type, dsChar);
                 // downcall parameter is signed long
-                case 'J' -> outputConvOfS64(desc, offs, type, dsChar);
+                case 'J' -> outputConvOfS64(lookup, desc, offs, type, dsChar);
                 // downcall parameter is signed pointer-sized integer
                 case '*' ->
-                    cpu_is_64bit ? outputConvOfS64(desc, offs, type, dsChar) : outputConvOfS32(desc, offs, type, dsChar);
+                    cpu_is_64bit ? outputConvOfS64(lookup, desc, offs, type, dsChar)
+                            : outputConvOfS32(lookup, desc, offs, type, dsChar);
                 default -> throw new IllegalArgumentException("Invalid native descriptor");
             };
             case 'c' ->
-                stdc_char_is_signed ? outputConvOfS8(desc, offs, type, dsChar) : outputConvOfU8(desc, offs, type, dsChar);
+                stdc_char_is_signed ? outputConvOfS8(lookup, desc, offs, type, dsChar)
+                        : outputConvOfU8(lookup, desc, offs, type, dsChar);
             case 'w' -> stdc_wchar_is_signed
-                    ? stdc_wchar_is_32bit ? outputConvOfS32(desc, offs, type, dsChar)
-                            : outputConvOfS16(desc, offs, type, dsChar)
-                    : stdc_wchar_is_32bit ? outputConvOfU32(desc, offs, type, dsChar)
-                            : outputConvOfU16(desc, offs, type, dsChar);
+                    ? stdc_wchar_is_32bit ? outputConvOfS32(lookup, desc, offs, type, dsChar)
+                            : outputConvOfS16(lookup, desc, offs, type, dsChar)
+                    : stdc_wchar_is_32bit ? outputConvOfU32(lookup, desc, offs, type, dsChar)
+                            : outputConvOfU16(lookup, desc, offs, type, dsChar);
             case '*' -> outputConvOfPtr(desc, offs, type);
             case 'Z' -> outputConvOfBool(desc, offs, type, dsChar);
             case 'F' -> outputConvOfF32(desc, offs, type, dsChar);
@@ -1646,7 +1657,8 @@ public final class Bootstraps {
         };
     }
 
-    private static MethodHandle outputConvOfS8(final String desc, final int offs, final Class<?> type, final char dsChar) {
+    private static MethodHandle outputConvOfS8(final MethodHandles.Lookup lookup, final String desc, final int offs,
+            final Class<?> type, final char dsChar) {
         return switch (dsChar) {
             case 'Z' -> staticMethod(Bootstraps.class, "b2z", "(B)Z", false);
             case 'B' -> null;
@@ -1659,7 +1671,7 @@ public final class Bootstraps {
                 if (NativeIntValued.class.isAssignableFrom(type)) {
                     yield MethodHandles.filterReturnValue(
                             staticMethod(Bootstraps.class, "b2i", "(B)I", false),
-                            staticMethod(type, "ofNativeValue", "(I)" + type.descriptorString(), false));
+                            ofNativeValueHandle(lookup, type));
                 } else {
                     throw invalidTypeForDescType(desc, offs, type);
                 }
@@ -1669,7 +1681,8 @@ public final class Bootstraps {
     }
 
     // the layout is int (see layoutOf); bits 8-31 are not guaranteed to be zero, so each conversion clears them
-    private static MethodHandle outputConvOfU8(final String desc, final int offs, final Class<?> type, final char dsChar) {
+    private static MethodHandle outputConvOfU8(final MethodHandles.Lookup lookup, final String desc, final int offs,
+            final Class<?> type, final char dsChar) {
         return switch (dsChar) {
             case 'Z' -> staticMethod(Bootstraps.class, "ub2z", "(I)Z", false);
             case 'B' -> staticMethod(Bootstraps.class, "i2b", "(I)B", false);
@@ -1683,7 +1696,7 @@ public final class Bootstraps {
                 if (NativeIntValued.class.isAssignableFrom(type)) {
                     yield MethodHandles.filterReturnValue(
                             staticMethod(Bootstraps.class, "i2ub", "(I)I", false),
-                            staticMethod(type, "ofNativeValue", "(I)" + type.descriptorString(), false));
+                            ofNativeValueHandle(lookup, type));
                 } else {
                     throw invalidTypeForDescType(desc, offs, type);
                 }
@@ -1692,7 +1705,8 @@ public final class Bootstraps {
         };
     }
 
-    private static MethodHandle outputConvOfS16(final String desc, final int offs, final Class<?> type, final char dsChar) {
+    private static MethodHandle outputConvOfS16(final MethodHandles.Lookup lookup, final String desc, final int offs,
+            final Class<?> type, final char dsChar) {
         return switch (dsChar) {
             case 'Z' -> staticMethod(Bootstraps.class, "s2z", "(S)Z", false);
             case 'B' -> staticMethod(Bootstraps.class, "s2b", "(S)B", false);
@@ -1706,7 +1720,7 @@ public final class Bootstraps {
                 if (NativeIntValued.class.isAssignableFrom(type)) {
                     yield MethodHandles.filterReturnValue(
                             staticMethod(Bootstraps.class, "s2i", "(S)I", false),
-                            staticMethod(type, "ofNativeValue", "(I)" + type.descriptorString(), false));
+                            ofNativeValueHandle(lookup, type));
                 } else {
                     throw invalidTypeForDescType(desc, offs, type);
                 }
@@ -1715,7 +1729,8 @@ public final class Bootstraps {
         };
     }
 
-    private static MethodHandle outputConvOfU16(final String desc, final int offs, final Class<?> type, final char dsChar) {
+    private static MethodHandle outputConvOfU16(final MethodHandles.Lookup lookup, final String desc, final int offs,
+            final Class<?> type, final char dsChar) {
         return switch (dsChar) {
             case 'Z' -> staticMethod(Bootstraps.class, "c2z", "(C)Z", false);
             case 'B' -> staticMethod(Bootstraps.class, "c2b", "(C)B", false);
@@ -1729,7 +1744,7 @@ public final class Bootstraps {
                 if (NativeIntValued.class.isAssignableFrom(type)) {
                     yield MethodHandles.filterReturnValue(
                             staticMethod(Bootstraps.class, "c2i", "(C)I", false),
-                            staticMethod(type, "ofNativeValue", "(I)" + type.descriptorString(), false));
+                            ofNativeValueHandle(lookup, type));
                 } else {
                     throw invalidTypeForDescType(desc, offs, type);
                 }
@@ -1738,7 +1753,8 @@ public final class Bootstraps {
         };
     }
 
-    private static MethodHandle outputConvOfS32(final String desc, final int offs, final Class<?> type, final char dsChar) {
+    private static MethodHandle outputConvOfS32(final MethodHandles.Lookup lookup, final String desc, final int offs,
+            final Class<?> type, final char dsChar) {
         return switch (dsChar) {
             case 'Z' -> staticMethod(Bootstraps.class, "i2z", "(I)Z", false);
             case 'B' -> staticMethod(Bootstraps.class, "i2b", "(I)B", false);
@@ -1750,7 +1766,7 @@ public final class Bootstraps {
             case 'F' -> staticMethod(Bootstraps.class, "i2f", "(I)F", false);
             case 'L' -> {
                 if (NativeIntValued.class.isAssignableFrom(type)) {
-                    yield staticMethod(type, "ofNativeValue", "(I)" + type.descriptorString(), false);
+                    yield ofNativeValueHandle(lookup, type);
                 } else {
                     throw invalidTypeForDescType(desc, offs, type);
                 }
@@ -1762,13 +1778,15 @@ public final class Bootstraps {
     /**
      * Resolve the output conversion for a 32-bit unsigned integer return value.
      *
+     * @param lookup the caller lookup
      * @param desc the native descriptor string
      * @param offs the index of the return descriptor element
      * @param type the Java return type
      * @param dsChar the first character of {@code type}'s descriptor string
      * @return the conversion method handle, or {@code null} if no conversion is needed
      */
-    private static MethodHandle outputConvOfU32(final String desc, final int offs, final Class<?> type, final char dsChar) {
+    private static MethodHandle outputConvOfU32(final MethodHandles.Lookup lookup, final String desc, final int offs,
+            final Class<?> type, final char dsChar) {
         // Return layout is JAVA_INT (only low 32 bits of the return register are guaranteed valid by C ABIs),
         // so widening to long/float/double zero-extends in Java rather than trusting upper register bits.
         return switch (dsChar) {
@@ -1777,16 +1795,17 @@ public final class Bootstraps {
             case 'F' -> staticMethod(Bootstraps.class, "ui2f", "(I)F", false);
             case 'L' -> {
                 if (NativeIntValued.class.isAssignableFrom(type)) {
-                    yield staticMethod(type, "ofNativeValue", "(I)" + type.descriptorString(), false);
+                    yield ofNativeValueHandle(lookup, type);
                 } else {
                     throw invalidTypeForDescType(desc, offs, type);
                 }
             }
-            default -> outputConvOfS32(desc, offs, type, dsChar);
+            default -> outputConvOfS32(lookup, desc, offs, type, dsChar);
         };
     }
 
-    private static MethodHandle outputConvOfS64(final String desc, final int offs, final Class<?> type, final char dsChar) {
+    private static MethodHandle outputConvOfS64(final MethodHandles.Lookup lookup, final String desc, final int offs,
+            final Class<?> type, final char dsChar) {
         return switch (dsChar) {
             case 'Z' -> staticMethod(Bootstraps.class, "l2z", "(J)Z", false);
             case 'B' -> staticMethod(Bootstraps.class, "l2b", "(J)B", false);
@@ -1800,7 +1819,7 @@ public final class Bootstraps {
                 if (NativeIntValued.class.isAssignableFrom(type)) {
                     yield MethodHandles.filterReturnValue(
                             staticMethod(Bootstraps.class, "l2i", "(J)I", false),
-                            staticMethod(type, "ofNativeValue", "(I)" + type.descriptorString(), false));
+                            ofNativeValueHandle(lookup, type));
                 } else {
                     throw invalidTypeForDescType(desc, offs, type);
                 }
@@ -1809,11 +1828,12 @@ public final class Bootstraps {
         };
     }
 
-    private static MethodHandle outputConvOfU64(final String desc, final int offs, final Class<?> type, final char dsChar) {
+    private static MethodHandle outputConvOfU64(final MethodHandles.Lookup lookup, final String desc, final int offs,
+            final Class<?> type, final char dsChar) {
         return switch (dsChar) {
             case 'D' -> staticMethod(Bootstraps.class, "ul2d", "(J)D", false);
             case 'F' -> staticMethod(Bootstraps.class, "ul2f", "(J)F", false);
-            default -> outputConvOfS64(desc, offs, type, dsChar);
+            default -> outputConvOfS64(lookup, desc, offs, type, dsChar);
         };
     }
 
