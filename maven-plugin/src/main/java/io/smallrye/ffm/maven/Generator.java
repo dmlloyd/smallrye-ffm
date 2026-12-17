@@ -754,11 +754,11 @@ public final class Generator {
             CD_VarHandle);
     private static final DynamicConstantDesc<VarHandle> DCD_LastError_VarHandle = DynamicConstantDesc.ofNamed(
             CD_Bootstraps_callStateHandle,
-            "LastError",
+            "GetLastError",
             CD_VarHandle);
     private static final DynamicConstantDesc<VarHandle> DCD_WSALastError_VarHandle = DynamicConstantDesc.ofNamed(
             CD_Bootstraps_callStateHandle,
-            "WSALastError",
+            "WSAGetLastError",
             CD_VarHandle);
     private static final DynamicConstantDesc<SymbolLookup> DCD_Bootstraps_emptySymbolLookup = DynamicConstantDesc.ofNamed(
             CD_Bootstraps_emptySymbolLookup,
