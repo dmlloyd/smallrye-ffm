@@ -2,6 +2,7 @@ package io.smallrye.ffm;
 
 import static io.smallrye.ffm.AsType.*;
 
+import java.lang.foreign.Linker;
 import java.lang.foreign.MemorySegment;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.VarHandle;
@@ -789,7 +790,7 @@ public enum Errno implements NativeIntValued {
     ;
 
     private final int nativeValue;
-    private String message;
+    private volatile String message;
 
     Errno() {
         nativeValue = -1;
@@ -917,7 +918,7 @@ public enum Errno implements NativeIntValued {
      * @param segment the captured call state buffer (must not be {@code null})
      */
     public static Errno fromCallState(MemorySegment segment) {
-        return ofNativeValue((int) errnoHandle.get(segment));
+        return ofNativeValue((int) errnoHandle.get(segment, 0L));
     }
 
     /**
@@ -946,26 +947,41 @@ public enum Errno implements NativeIntValued {
     public String message() {
         String message = this.message;
         if (message == null) {
-            byte[] buf = new byte[256];
-            if (switch (OS.current()) {
-                case WINDOWS -> strerror_s(buf, buf.length, nativeValue);
-                case LINUX -> __xpg_strerror_r(nativeValue, buf, buf.length);
-                default -> strerror_r(nativeValue, buf, buf.length);
-            } == SUCCESS) {
-                for (int idx = 0; idx < buf.length; idx++) {
-                    if (buf[idx] == 0) {
-                        message = this.message = idx == 0 ? UNKNOWN.message() : new String(buf, 0, idx, StandardCharsets.UTF_8);
-                        break;
-                    }
-                }
-                if (message == null) {
-                    message = this.message = new String(buf, StandardCharsets.UTF_8);
-                }
-            } else {
-                message = this.message = UNKNOWN.message();
+            if (!isPresent()) {
+                return this.message = UNKNOWN.message();
             }
+            if (!Errno.class.getModule().isNativeAccessEnabled()) {
+                // Do not cache UNKNOWN.message() so native access enabled later can resolve the real message
+                return UNKNOWN.message();
+            }
+            message = this.message = lookupMessage(nativeValue);
         }
         return message;
+    }
+
+    private static final boolean HAS_XPG_STRERROR_R = OS.current() == OS.LINUX
+            && Linker.nativeLinker().defaultLookup().find("__xpg_strerror_r").isPresent();
+
+    private static String lookupMessage(int errNum) {
+        for (int size = 256; size <= 4096; size *= 2) {
+            byte[] buf = new byte[size];
+            Errno res = switch (OS.current()) {
+                case WINDOWS -> strerror_s(buf, buf.length, errNum);
+                default -> HAS_XPG_STRERROR_R ? __xpg_strerror_r(errNum, buf, buf.length) : strerror_r(errNum, buf, buf.length);
+            };
+            if (res == SUCCESS) {
+                for (int idx = 0; idx < buf.length; idx++) {
+                    if (buf[idx] == 0) {
+                        return idx == 0 ? UNKNOWN.message() : new String(buf, 0, idx, StandardCharsets.UTF_8);
+                    }
+                }
+                return new String(buf, StandardCharsets.UTF_8);
+            }
+            if (res != ERANGE) {
+                break;
+            }
+        }
+        return UNKNOWN.message();
     }
 
     @Link
