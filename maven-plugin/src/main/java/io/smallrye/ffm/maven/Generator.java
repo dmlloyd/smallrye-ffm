@@ -1354,7 +1354,7 @@ public final class Generator {
                     b0.istore(isNative);
                 }
                 b0.ifThenElse(b1 -> {
-                    // buffer is native or null; just load it
+                    // buffer is native (including MemorySegment.NULL); just load it
                     b1.aload(slot);
                 }, b1 -> {
                     // buffer is heap; allocate temp buf and copy to it

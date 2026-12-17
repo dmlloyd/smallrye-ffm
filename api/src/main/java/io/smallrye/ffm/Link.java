@@ -58,6 +58,13 @@ import java.lang.foreign.SegmentAllocator;
  * A {@code MemorySegment} which is already native is passed as it is.
  * With {@link Critical @Critical(heap = true)}, arrays and heap segments are passed without a copy,
  * and the pointer is only valid during the call.
+ * <h2>{@code null} handling</h2>
+ * Consistent with {@link java.lang.foreign.Linker}, {@link MemorySegment} arguments (and elements of
+ * {@code MemorySegment[]}) must not be Java {@code null} (passing {@code null} throws
+ * {@link NullPointerException}); use {@link MemorySegment#NULL} to represent a C {@code NULL} pointer.
+ * Reference types without a dedicated {@code NULL} sentinel (such as {@link String} and array types)
+ * pass a {@code null} argument as a C {@code NULL} pointer (and {@code null} elements of {@code String[]}
+ * are likewise passed as C {@code NULL} pointers).
  * <h2>{@code errno} handling</h2>
  * If a parameter is given whose type is {@code ErrnoConsumer}, then the value
  * of {@code errno} will be propagated to that consumer before the method returns.
