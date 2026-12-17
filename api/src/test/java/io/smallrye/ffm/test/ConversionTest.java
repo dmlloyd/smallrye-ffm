@@ -55,6 +55,10 @@ public final class ConversionTest {
         return v;
     }
 
+    private static MemorySegment idPtr(MemorySegment v) {
+        return v;
+    }
+
     private static int boolToInt(boolean v) {
         return v ? 1 : 0;
     }
@@ -85,6 +89,8 @@ public final class ConversionTest {
             FunctionDescriptor.of(JAVA_INT, JAVA_INT), int.class);
     private static final MemorySegment ID_LONG = upcall("idLong", long.class,
             FunctionDescriptor.of(JAVA_LONG, JAVA_LONG), long.class);
+    private static final MemorySegment ID_PTR = upcall("idPtr", MemorySegment.class,
+            FunctionDescriptor.of(ADDRESS, ADDRESS), MemorySegment.class);
     private static final MemorySegment BOOL_TO_INT = upcall("boolToInt", int.class,
             FunctionDescriptor.of(JAVA_INT, JAVA_BOOLEAN), boolean.class);
     private static final MemorySegment SUM_TWO_U32 = upcall("sumTwoU32", long.class,
@@ -229,6 +235,13 @@ public final class ConversionTest {
                 MethodType.methodType(char.class, MemorySegment.class)));
     }
 
+    @Test
+    public void testPointerToBoolean() {
+        assertFalse(ptrAsBoolean(ID_PTR, MemorySegment.NULL));
+        assertFalse(ptrAsBoolean(ID_PTR, MemorySegment.ofAddress(0)));
+        assertTrue(ptrAsBoolean(ID_PTR, MemorySegment.ofAddress(0x1234)));
+    }
+
     @Dispatch
     private static native @As(s8) boolean s8AsBoolean(MemorySegment fn, byte v);
 
@@ -306,6 +319,9 @@ public final class ConversionTest {
     @Link(name = "snprintf")
     private static native int snprintfCharAsS8(MemorySegment buf, @As(size_t) long size, String format,
             @Variadic @As(s8) char value);
+
+    @Dispatch
+    private static native @As(ptr) boolean ptrAsBoolean(MemorySegment fn, MemorySegment v);
 
     @Link
     private static native @As(stdc_int) boolean isdigit(@As(stdc_int) char c);

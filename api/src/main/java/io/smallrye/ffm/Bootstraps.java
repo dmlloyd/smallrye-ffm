@@ -1891,7 +1891,7 @@ public final class Bootstraps {
 
     @SuppressWarnings("unused")
     private static boolean p2z(MemorySegment val) {
-        return val != null && val != MemorySegment.NULL;
+        return val != null && val.address() != 0;
     }
 
     @SuppressWarnings("unused")
