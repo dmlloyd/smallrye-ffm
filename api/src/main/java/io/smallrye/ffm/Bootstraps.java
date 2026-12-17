@@ -254,16 +254,19 @@ public final class Bootstraps {
      * }
      * }</pre>
      * <p>
-     * Each path is treated as a directory.
-     * The library file name is computed via {@link System#mapLibraryName(String)}
-     * and resolved against each directory in turn.
+     * Each path must be an {@linkplain Path#isAbsolute() absolute} directory path; relative search paths
+     * are rejected to prevent loading libraries relative to the current working directory.
+     * The library file name (or the filename component of a relative {@code @Lib} path) is mapped
+     * via {@link System#mapLibraryName(String)} when needed and resolved against each directory in turn.
      * <p>
      * The lookup must have {@linkplain MethodHandles.Lookup#hasFullPrivilegeAccess() full privilege access}
      * to prevent unauthorized code from hijacking another class's library resolution.
      *
      * @param lookup the caller's lookup, used to identify the class and verify access (must not be {@code null})
-     * @param paths the directory paths to search, in order (must not be {@code null})
+     * @param paths the absolute directory paths to search, in order (must not be {@code null} or contain {@code null} or relative paths)
      * @throws SecurityException if the lookup does not have full privilege access
+     * @throws NullPointerException if any element of {@code paths} is {@code null}
+     * @throws IllegalArgumentException if {@code lookup} or {@code paths} is {@code null}, or if any path is empty or not absolute
      */
     /* @formatter:on */
     public static void setLibrarySearchPaths(MethodHandles.Lookup lookup, String... paths) {
@@ -272,7 +275,14 @@ public final class Bootstraps {
         if (!lookup.hasFullPrivilegeAccess()) {
             throw new SecurityException("Lookup must have full privilege access to set library search paths");
         }
-        librarySearchPaths.get(lookup.lookupClass()).set(List.of(paths));
+        // Snapshot the varargs array first to prevent concurrent modification (TOCTOU) during validation
+        List<String> pathList = List.of(paths);
+        for (String path : pathList) {
+            if (path.isEmpty() || !Path.of(path).isAbsolute()) {
+                throw new IllegalArgumentException("Library search path must be absolute: " + path);
+            }
+        }
+        librarySearchPaths.get(lookup.lookupClass()).set(pathList);
     }
 
     /**
@@ -353,17 +363,21 @@ public final class Bootstraps {
      * without applying {@link System#mapLibraryName(String)} and without consulting registered
      * {@linkplain #setLibrarySearchPaths(MethodHandles.Lookup, String...) search paths}.
      * <p>
-     * If the {@code name} is already a library file name, that is, if it ends with {@code .so}, {@code .dylib}
-     * or {@code .dll}, or contains {@code .so.} (a versioned shared library such as {@code libz.so.1}),
+     * If the {@code name} is already a library file name (or ends with a library file name), that is,
+     * if the file name ends with {@code .so}, {@code .dylib} (case-insensitive) or {@code .dll} (case-insensitive),
+     * or contains {@code .so.} (a versioned shared library such as {@code libz.so.1}),
      * it is used as given instead of the result of {@link System#mapLibraryName(String)}.
      * <p>
-     * Otherwise, if the caller's class has registered
-     * {@linkplain #setLibrarySearchPaths(MethodHandles.Lookup, String...) library search paths},
-     * each directory is tried in order (with the library file name) before falling back
+     * If the {@code name} is a relative path containing directory components (such as {@code sub/z}),
+     * only the file name component is mapped and it is resolved strictly against the caller's registered
+     * {@linkplain #setLibrarySearchPaths(MethodHandles.Lookup, String...) library search paths};
+     * it is never resolved against the current working directory.
+     * Otherwise, if the caller's class has registered search paths,
+     * each directory is tried in order before falling back
      * to the standard OS library search mechanism.
      *
      * @param lookup the caller lookup, provided by the JVM (must not be {@code null})
-     * @param name the library name or absolute path (must not be {@code null} or empty)
+     * @param name the library name, relative path, or absolute path (must not be {@code null} or empty)
      * @param type {@code SymbolLookup.class}, provided by the JVM (must not be {@code null})
      * @param arena the arena to use for the returned symbols (must not be {@code null})
      * @param next the next symbol lookup (must not be {@code null})
@@ -398,12 +412,16 @@ public final class Bootstraps {
             }
             return symLookup.or(next);
         }
-        // check for registered search paths on the caller's class
-        String mappedName = isLibraryFileName(name) ? name : System.mapLibraryName(name);
+        // check for registered search paths on the caller's class; map only the filename component
+        Path fileNamePath = asPath.getFileName();
+        String fileName = fileNamePath != null ? fileNamePath.toString() : name;
+        String mappedFile = isLibraryFileName(fileName) ? fileName : System.mapLibraryName(fileName);
+        Path parent = asPath.getParent();
+        Path relPath = parent == null ? Path.of(mappedFile) : parent.resolve(mappedFile);
         List<String> searchPaths = librarySearchPaths.get(lookup.lookupClass()).get();
         if (searchPaths != null) {
             for (String dir : searchPaths) {
-                Path libPath = Path.of(dir).resolve(mappedName);
+                Path libPath = Path.of(dir).resolve(relPath);
                 try {
                     SymbolLookup symLookup = (SymbolLookup) pathLibLookup.invokeExact(libPath, arena);
                     return symLookup.or(next);
@@ -416,6 +434,13 @@ public final class Bootstraps {
                 }
             }
         }
+        // relative paths with directory components must not fall back to CWD-relative OS lookup
+        if (parent != null) {
+            throw new IllegalArgumentException(
+                    "Cannot open relative library path '" + name + "': not found in registered library search paths"
+                            + (searchPaths == null ? " (no search paths registered for " + lookup.lookupClass().getName() + ")"
+                                    : " " + searchPaths));
+        }
         // fall back to the standard OS library search mechanism
         MethodHandle stringLibLookup;
         try {
@@ -426,7 +451,7 @@ public final class Bootstraps {
         }
         SymbolLookup symLookup;
         try {
-            symLookup = (SymbolLookup) stringLibLookup.invokeExact(mappedName, arena);
+            symLookup = (SymbolLookup) stringLibLookup.invokeExact(mappedFile, arena);
         } catch (RuntimeException | Error e) {
             throw e;
         } catch (Throwable e) {
@@ -436,7 +461,15 @@ public final class Bootstraps {
     }
 
     private static boolean isLibraryFileName(String name) {
-        return name.endsWith(".so") || name.contains(".so.") || name.endsWith(".dylib") || name.endsWith(".dll");
+        return endsWithIgnoreCase(name, ".dylib")
+                || endsWithIgnoreCase(name, ".dll")
+                || name.endsWith(".so")
+                || name.contains(".so.");
+    }
+
+    private static boolean endsWithIgnoreCase(String s, String suffix) {
+        int len = suffix.length();
+        return s.length() >= len && s.regionMatches(true, s.length() - len, suffix, 0, len);
     }
 
     /**
