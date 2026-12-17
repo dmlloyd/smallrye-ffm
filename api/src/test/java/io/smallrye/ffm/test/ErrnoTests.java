@@ -43,6 +43,11 @@ public final class ErrnoTests {
 
     @Test
     public void testStrings() {
+        assertEquals("Unknown error", Errno.UNKNOWN.message());
+        Errno.values.stream()
+                .filter(e -> !e.isPresent())
+                .findFirst()
+                .ifPresent(absent -> assertEquals(Errno.UNKNOWN.message(), absent.message()));
         String lang = System.getenv("LANG");
         assumeTrue(lang == null || lang.startsWith("en") || lang.equals("C"));
         // just make sure it's functioning
