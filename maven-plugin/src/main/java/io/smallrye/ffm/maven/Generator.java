@@ -365,6 +365,8 @@ public final class Generator {
                             throw new IllegalArgumentException("Multiple variadic annotations not allowed");
                         }
                     }
+                    case "Lio/smallrye/ffm/Return;" ->
+                        throw new IllegalArgumentException(parameterName(cm, mm, i) + ": @Return is not yet supported");
                     case "Lio/smallrye/ffm/Capture;" -> {
                         if (dispatch && i == 0) {
                             throw firstDispatchArgViolation();
