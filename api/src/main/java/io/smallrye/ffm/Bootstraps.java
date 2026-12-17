@@ -744,6 +744,10 @@ public final class Bootstraps {
                         handle = MethodHandles.collectArguments(handle, 1, staticMethod(Bootstraps.class, "fillErrno",
                                 "(Ljava/lang/foreign/MemorySegment;)Ljava/lang/foreign/MemorySegment;", false));
                     }
+                    if (type.returnType() == void.class && handle.type().returnType() != void.class) {
+                        // discard native return value when Java method is declared void
+                        handle = handle.asType(handle.type().changeReturnType(void.class));
+                    }
                     if (handle.type().equals(type)) {
                         return new ConstantCallSite(handle);
                     } else {

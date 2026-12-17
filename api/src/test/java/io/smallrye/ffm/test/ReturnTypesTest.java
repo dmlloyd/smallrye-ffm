@@ -118,6 +118,18 @@ public final class ReturnTypesTest {
         assertEquals(-292L, absS16Long(0xfedc));
     }
 
+    /**
+     * Verify that {@code void}-returning Java methods annotated with a non-{@code void_} {@link As @As} type
+     * link against the native return type and discard the return value.
+     */
+    @Test
+    public void testDiscardReturnValue() {
+        assumeTrue(ReturnTypesTest.class.getModule().isNativeAccessEnabled());
+        absDiscard(-42);
+        strtodDiscard("123.5", MemorySegment.NULL);
+        getenvDiscard("PATH");
+    }
+
     @Link
     private static native @As(stdc_int) long atoi(String numberString);
 
@@ -201,4 +213,13 @@ public final class ReturnTypesTest {
 
     @Link(name = "abs")
     private static native @As(s16) long absS16Long(int value);
+
+    @Link(name = "abs")
+    private static native @As(s32) void absDiscard(int value);
+
+    @Link(name = "strtod")
+    private static native @As(f64) void strtodDiscard(String strVal, @Out MemorySegment endPtr);
+
+    @Link(name = "getenv")
+    private static native @As(ptr) void getenvDiscard(String name);
 }

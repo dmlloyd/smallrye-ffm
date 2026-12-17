@@ -170,7 +170,7 @@ public final class Generator {
         String outputCharset = null;
         String name = mm.methodName().stringValue();
         ClassDesc returnType = mm.methodTypeSymbol().returnType();
-        String retAsType = returnType.descriptorString().equals("V") ? "void" : defaultAsType(returnType);
+        String retAsType = returnType.descriptorString().equals("V") ? "void_" : defaultAsType(returnType);
         if (ria.isPresent()) {
             List<Annotation> annotations = ria.get().annotations();
             for (Annotation annotation : annotations) {
@@ -257,6 +257,10 @@ public final class Generator {
             throw new IllegalArgumentException("Native method " + methodName(cm, mm) + ": return type "
                     + typeName(returnType) + " cannot be mapped to a C type");
         }
+        if (!returnType.descriptorString().equals("V") && retAsType.equals("void_")) {
+            throw new IllegalArgumentException("Native method " + methodName(cm, mm)
+                    + ": non-void return type " + typeName(returnType) + " cannot be annotated with @As(void_)");
+        }
 
         List<List<Annotation>> paListList = mm
                 .findAttribute(Attributes.runtimeInvisibleParameterAnnotations())
@@ -302,6 +306,10 @@ public final class Generator {
                                 case "value" -> {
                                     if (value instanceof AnnotationValue.OfEnum oe) {
                                         asType = oe.constantName().stringValue();
+                                        if (asType.equals("void_")) {
+                                            throw new IllegalArgumentException(
+                                                    parameterName(cm, mm, i) + " cannot be annotated with @As(void_)");
+                                        }
                                     }
                                     break loop;
                                 }
@@ -944,11 +952,7 @@ public final class Generator {
         }
 
         void setReturnDesc(final List<Step> steps, final int index, final StringBuilder sb) {
-            String asType = this.asType;
-            sb.append(switch (asType) {
-                case "void" -> "V";
-                default -> asTypeToDesc(asType);
-            });
+            sb.append(asTypeToDesc(asType));
         }
 
         void call(final CodeBuilder cb, final List<Step> steps, final int index) {
@@ -984,6 +988,7 @@ public final class Generator {
             case "intptr", "ssize_t" -> "s*";
             case "uintptr", "size_t" -> "u*";
             case "ptr" -> "*";
+            case "void_" -> "V";
             default -> throw new IllegalStateException();
         };
     }

@@ -21,6 +21,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import io.smallrye.classfile.Annotation;
+import io.smallrye.classfile.AnnotationElement;
+import io.smallrye.classfile.AnnotationValue;
 import io.smallrye.classfile.ClassFile;
 import io.smallrye.classfile.attribute.MethodParameterInfo;
 import io.smallrye.classfile.attribute.MethodParametersAttribute;
@@ -35,6 +37,12 @@ public final class UnsupportedTypeTest {
     private static final Annotation DISPATCH = Annotation.of(ClassDesc.of("io.smallrye.ffm.Dispatch"));
     private static final Annotation IN = Annotation.of(ClassDesc.of("io.smallrye.ffm.In"));
     private static final Annotation OUT = Annotation.of(ClassDesc.of("io.smallrye.ffm.Out"));
+    private static final ClassDesc CD_AS = ClassDesc.of("io.smallrye.ffm.As");
+    private static final ClassDesc CD_AS_TYPE = ClassDesc.of("io.smallrye.ffm.AsType");
+
+    private static Annotation as(String enumName) {
+        return Annotation.of(CD_AS, AnnotationElement.of("value", AnnotationValue.ofEnum(CD_AS_TYPE, enumName)));
+    }
 
     @TempDir
     Path dir;
@@ -122,6 +130,30 @@ public final class UnsupportedTypeTest {
         assertThrows(MojoFailureException.class, this::transform);
     }
 
+    @Test
+    public void testVoidAsTypeOnParameterIsRejected() throws Exception {
+        writeNative(LINK, "badParamAs", MethodTypeDesc.of(CD_void, CD_int), List.of(List.of(as("void_"))));
+        assertThrows(MojoFailureException.class, this::transform);
+    }
+
+    @Test
+    public void testVoidAsTypeOnNonVoidReturnIsRejected() throws Exception {
+        writeNative(List.of(LINK, as("void_")), "badReturnAs", MethodTypeDesc.of(CD_int), List.of());
+        assertThrows(MojoFailureException.class, this::transform);
+    }
+
+    @Test
+    public void testNonVoidAsTypeOnVoidReturnIsAccepted() throws Exception {
+        writeNative(List.of(LINK, as("s32")), "discardReturnAs", MethodTypeDesc.of(CD_void), List.of());
+        transform();
+    }
+
+    @Test
+    public void testVoidAsTypeOnVoidReturnIsAccepted() throws Exception {
+        writeNative(List.of(LINK, as("void_")), "goodVoidReturnAs", MethodTypeDesc.of(CD_void), List.of());
+        transform();
+    }
+
     private List<String> transform() throws Exception {
         List<String> warnings = new ArrayList<>();
         TransformMojo mojo = new TransformMojo();
@@ -147,10 +179,15 @@ public final class UnsupportedTypeTest {
 
     private void writeNative(Annotation methodAnn, String name, MethodTypeDesc type, List<List<Annotation>> paramAnnotations)
             throws Exception {
+        writeNative(List.of(methodAnn), name, type, paramAnnotations);
+    }
+
+    private void writeNative(List<Annotation> methodAnns, String name, MethodTypeDesc type,
+            List<List<Annotation>> paramAnnotations) throws Exception {
         Path pkg = Files.createDirectories(dir.resolve("org/example"));
         byte[] bytes = ClassFile.of().build(ClassDesc.of("org.example.Natives"), zb -> {
             zb.withMethod(name, type, ClassFile.ACC_STATIC | ClassFile.ACC_NATIVE, mb -> {
-                mb.with(RuntimeInvisibleAnnotationsAttribute.of(methodAnn));
+                mb.with(RuntimeInvisibleAnnotationsAttribute.of(methodAnns));
                 if (!paramAnnotations.isEmpty()) {
                     mb.with(RuntimeInvisibleParameterAnnotationsAttribute.of(paramAnnotations));
                 }
