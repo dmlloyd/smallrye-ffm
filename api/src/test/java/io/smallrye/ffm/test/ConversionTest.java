@@ -9,6 +9,7 @@ import java.lang.foreign.Arena;
 import java.lang.foreign.FunctionDescriptor;
 import java.lang.foreign.Linker;
 import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
 import java.math.BigInteger;
@@ -194,6 +195,16 @@ public final class ConversionTest {
         assertEquals(0xabcd, packStackU8(PACK_TWO_U8, 1, 2, 3, 4, 5, 6, 7, 8, (byte) 0xab, (byte) 0xcd));
     }
 
+    @Test
+    public void testStdcUnsignedLong32BitPlatform() {
+        ValueLayout longLayout = (ValueLayout) Linker.nativeLinker().canonicalLayouts().get("long");
+        assumeTrue(longLayout.byteSize() == 4);
+        assertEquals(0xffff_ffffL, ulIntReturnAsLong(ID_INT, -1));
+        assertEquals(0x1111_1111L, ulParamAndReturn(ID_INT, 0x1_1111_1111L));
+        assumeTrue(ADDRESS.byteSize() == 8);
+        assertEquals(42L, ulReturnAsLong(ID_LONG, 0x1234_5678_0000_002aL));
+    }
+
     @Dispatch
     private static native @As(s8) boolean s8AsBoolean(MemorySegment fn, byte v);
 
@@ -255,6 +266,15 @@ public final class ConversionTest {
     @Dispatch
     private static native int packStackU8(MemorySegment fn, int a1, int a2, int a3, int a4, int a5, int a6, int a7, int a8,
             @As(u8) byte a9, @As(u8) byte a10);
+
+    @Dispatch
+    private static native @As(stdc_unsigned_long) long ulIntReturnAsLong(MemorySegment fn, int v);
+
+    @Dispatch
+    private static native @As(stdc_unsigned_long) long ulParamAndReturn(MemorySegment fn, @As(stdc_unsigned_long) long v);
+
+    @Dispatch
+    private static native @As(stdc_unsigned_long) long ulReturnAsLong(MemorySegment fn, long v);
 
     @Link
     private static native @As(stdc_int) boolean isdigit(@As(stdc_int) char c);

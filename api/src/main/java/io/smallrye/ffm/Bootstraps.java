@@ -864,11 +864,16 @@ public final class Bootstraps {
     }
 
     private static final ValueLayout stdc_long_layout;
+    private static final ValueLayout stdc_unsigned_long_param_layout;
+    private static final ValueLayout stdc_unsigned_long_return_layout;
     private static final ValueLayout stdc_char_layout;
+    private static final ValueLayout stdc_char_stack_param_layout;
     private static final ValueLayout stdc_wchar_layout;
     private static final ValueLayout intptr_layout;
     private static final ValueLayout uintptr_layout;
+    private static final ValueLayout u8_stack_param_layout;
     private static final ValueLayout u32_param_layout;
+    private static final ValueLayout u32_return_layout;
     private static final boolean stdc_long_is_64bit;
     private static final boolean cpu_is_64bit = CPU.host().pointerSizeBits() == 64;
     /**
@@ -916,7 +921,11 @@ public final class Bootstraps {
             };
         };
         stdc_wchar_layout = (ValueLayout) layouts.get("wchar_t");
+        // On Darwin AArch64, non-variadic sub-8-byte args spilled to the stack pack at 1 byte; other ABIs pad stack
+        // slots, so u8 stays zero-extended in JAVA_INT.
+        u8_stack_param_layout = darwin_aarch64 ? ValueLayout.JAVA_BYTE : ValueLayout.JAVA_INT;
         stdc_char_layout = stdc_char_is_signed ? ValueLayout.JAVA_BYTE : ValueLayout.JAVA_INT;
+        stdc_char_stack_param_layout = stdc_char_is_signed ? ValueLayout.JAVA_BYTE : u8_stack_param_layout;
         stdc_wchar_is_32bit = stdc_wchar_layout.byteSize() == 4;
         stdc_wchar_is_signed = switch (OS.current()) {
             case WINDOWS, AIX, Z -> false;
@@ -928,6 +937,12 @@ public final class Bootstraps {
         intptr_layout = cpu_is_64bit ? ValueLayout.JAVA_LONG : ValueLayout.JAVA_INT;
         uintptr_layout = ValueLayout.JAVA_LONG;
         u32_param_layout = u32_param_uses_64bit ? ValueLayout.JAVA_LONG : ValueLayout.JAVA_INT;
+        // C 32-bit unsigned returns always use JAVA_INT so unused upper bits of 64-bit return registers are ignored.
+        u32_return_layout = ValueLayout.JAVA_INT;
+        // C `unsigned long` is 64 bits on LP64, but 32 bits on Windows x64 (LLP64) and 32-bit ILP32.
+        // On 32-bit `long` platforms, parameters follow u32_param_layout and returns use u32_return_layout.
+        stdc_unsigned_long_param_layout = stdc_long_is_64bit ? ValueLayout.JAVA_LONG : u32_param_layout;
+        stdc_unsigned_long_return_layout = stdc_long_is_64bit ? ValueLayout.JAVA_LONG : u32_return_layout;
     }
 
     /**
@@ -958,11 +973,12 @@ public final class Bootstraps {
         // bits, while respecting sub-slot stack packing on Darwin AArch64 and sign-extension on RISC-V.
         return switch (desc.charAt(offs)) {
             case 'u' -> switch (desc.charAt(offs + 1)) {
-                case 'B', 'c' -> u8ParamUsesByte(variadic, intArgIndex) ? ValueLayout.JAVA_BYTE : ValueLayout.JAVA_INT;
+                case 'B', 'c' -> (!variadic && intArgIndex >= 8) ? u8_stack_param_layout : ValueLayout.JAVA_INT;
                 // a variadic unsigned short is promoted to int
                 case 's', 'S' -> variadic ? ValueLayout.JAVA_INT : ValueLayout.JAVA_CHAR;
                 case 'I', 'i' -> u32_param_layout;
-                case 'J', 'l' -> ValueLayout.JAVA_LONG;
+                case 'J' -> ValueLayout.JAVA_LONG;
+                case 'l' -> stdc_unsigned_long_param_layout;
                 case '*' -> uintptr_layout;
                 default -> throw new IllegalArgumentException("Invalid native descriptor");
             };
@@ -977,15 +993,8 @@ public final class Bootstraps {
                 case '*' -> intptr_layout;
                 default -> throw new IllegalArgumentException("Invalid native descriptor");
             };
-            case 'c' -> {
-                if (variadic) {
-                    yield ValueLayout.JAVA_INT;
-                } else if (stdc_char_is_signed) {
-                    yield ValueLayout.JAVA_BYTE;
-                } else {
-                    yield u8ParamUsesByte(false, intArgIndex) ? ValueLayout.JAVA_BYTE : ValueLayout.JAVA_INT;
-                }
-            }
+            case 'c' -> variadic ? ValueLayout.JAVA_INT
+                    : (intArgIndex >= 8 ? stdc_char_stack_param_layout : stdc_char_layout);
             case 'w' -> stdc_wchar_layout;
             case '*' -> ValueLayout.ADDRESS;
             case 'Z' -> variadic ? ValueLayout.JAVA_INT : ValueLayout.JAVA_BOOLEAN;
@@ -1009,8 +1018,9 @@ public final class Bootstraps {
             case 'u' -> switch (desc.charAt(offs + 1)) {
                 case 'B', 'c' -> ValueLayout.JAVA_INT;
                 case 's', 'S' -> ValueLayout.JAVA_CHAR;
-                case 'I', 'i' -> ValueLayout.JAVA_INT;
-                case 'J', 'l' -> ValueLayout.JAVA_LONG;
+                case 'I', 'i' -> u32_return_layout;
+                case 'J' -> ValueLayout.JAVA_LONG;
+                case 'l' -> stdc_unsigned_long_return_layout;
                 case '*' -> uintptr_layout;
                 default -> throw new IllegalArgumentException("Invalid native descriptor");
             };
@@ -1071,7 +1081,7 @@ public final class Bootstraps {
                 // downcall parameter is unsigned C long
                 case 'l' ->
                     stdc_long_is_64bit ? inputConvOfU64(desc, offs, type, dsChar)
-                            : inputConvOfU32(desc, offs, type, dsChar, cpu_is_64bit);
+                            : inputConvOfU32(desc, offs, type, dsChar, u32_param_uses_64bit);
                 // downcall parameter is unsigned long
                 case 'J' -> inputConvOfU64(desc, offs, type, dsChar);
                 // downcall parameter is unsigned pointer-sized integer
@@ -1504,7 +1514,7 @@ public final class Bootstraps {
                 // downcall return is unsigned C long
                 case 'l' ->
                     stdc_long_is_64bit ? outputConvOfU64(desc, offs, type, dsChar)
-                            : outputConvOfU32(desc, offs, type, dsChar, cpu_is_64bit);
+                            : outputConvOfU32(desc, offs, type, dsChar, false);
                 // downcall return is unsigned long
                 case 'J' -> outputConvOfU64(desc, offs, type, dsChar);
                 // downcall return is unsigned pointer-sized integer
