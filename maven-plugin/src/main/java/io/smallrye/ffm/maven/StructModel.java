@@ -255,11 +255,19 @@ final class StructModel {
 
     private static int arrayDepth(List<TypeAnnotation.TypePathComponent> path, String ctx) {
         int depth = 0;
+        boolean sawInner = false;
         for (TypeAnnotation.TypePathComponent comp : path) {
-            if (comp.typePathKind() == TypeAnnotation.TypePathComponent.Kind.ARRAY) {
-                depth++;
-            } else {
-                throw new IllegalArgumentException("Unsupported type annotation path " + comp.typePathKind() + " on " + ctx);
+            switch (comp.typePathKind()) {
+                case ARRAY -> {
+                    if (sawInner) {
+                        throw new IllegalArgumentException(
+                                "Unexpected ARRAY path component after INNER_TYPE on " + ctx);
+                    }
+                    depth++;
+                }
+                case INNER_TYPE -> sawInner = true;
+                default -> throw new IllegalArgumentException(
+                        "Unsupported type annotation path " + comp.typePathKind() + " on " + ctx);
             }
         }
         return depth;

@@ -95,6 +95,20 @@ public final class StructBasicTest {
         public float f;
     }
 
+    @Union
+    public static class DeepUnion {
+        public @ByValue Point pt;
+        public long raw;
+        public @ByValue int @Length(2) [] pair;
+    }
+
+    @Struct
+    public static class DeepOuter {
+        public byte tag;
+        public StructBasicTest.@ByValue DeepUnion u;
+        public StructBasicTest.@ByValue DeepUnion @Length(2) [] @Length(2) [] grid;
+    }
+
     @Struct(layout = LayoutStrategy.EXTERNAL)
     public static class ExtBox {
         public int a;
@@ -271,6 +285,37 @@ public final class StructBasicTest {
             assertThrows(UnsupportedOperationException.class, () -> {
                 HostUnsupported unsupported = FFM.allocate(arena);
             });
+        }
+    }
+
+    @Test
+    public void testDeepMixedStructAndUnionNesting() {
+        try (Arena arena = Arena.ofConfined()) {
+            // DeepUnion: max(Point=8, long=8, int[2]=8) -> size 8, align 8
+            assertEquals(8L, FFM.sizeof(DeepUnion.class));
+            // DeepOuter: tag(0..1), pad(7), u(8..16), grid(2*2*8=32 -> 16..48) -> size 48
+            assertEquals(48L, FFM.sizeof(DeepOuter.class));
+
+            DeepOuter outer = FFM.allocate(arena);
+            outer.tag = 7;
+            outer.u.pt.x = 111;
+            outer.u.pt.y = 222;
+            assertEquals(111, outer.u.pair[0]);
+            assertEquals(222, outer.u.pair[1]);
+
+            outer.grid[1][0].pt.x = 333;
+            outer.grid[1][0].pt.y = 444;
+            assertEquals(333, outer.grid[1][0].pair[0]);
+            assertEquals(444, outer.grid[1][0].pair[1]);
+
+            // Qualified nested type in FFM.allocate
+            StructBasicTest.DeepUnion[] uArr = FFM.allocate(arena, 2);
+            uArr[1].pt.x = 55;
+            uArr[1].pt.y = 66;
+            outer.grid[0][1] = uArr[1];
+            assertEquals(55, outer.grid[0][1].pt.x);
+            assertEquals(66, outer.grid[0][1].pt.y);
+            assertEquals(7, outer.tag);
         }
     }
 }
